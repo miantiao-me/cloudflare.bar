@@ -1,0 +1,42 @@
+<bar protocol-version="0" min-app-version="0.5.0" id="cloudflare" title="Cloudflare"
+     version="0.1.0" homepage="https://github.com/miantiao-me/cloudflare.bar"
+     category="analytics" icon="simple-icons:cloudflare" license="Apache-2.0"
+     description="Track Cloudflare traffic, Web Analytics, compute usage and alerts."
+     refresh="5m" pause-on-battery="true" widget="true" notch="true"
+     material="solid" open-mode="flyout">
+  <locale lang="zh-Hans" description="查看 Cloudflare 流量、网站体验、计算用量与告警。" />
+  <permissions>
+    <network origin="https://api.cloudflare.com" />
+    <network origin="https://dash.cloudflare.com" />
+    <inbox access="read" />
+  </permissions>
+  <inputs>
+    <input name="apiToken" type="secret" label="API Token" help="Takes priority over OAuth for all requests. Grant Account Settings Read and Account Analytics Read. Add Billing Read for usage charges.">
+      <locale lang="zh-Hans" label="API 令牌" help="填入后所有请求优先使用此令牌。请授予 Account Settings Read 和 Account Analytics Read，查看用量费还需 Billing Read。" />
+    </input>
+    <input name="clientId" type="string" label="OAuth Client ID" help="Use a Cloudflare public OAuth client with PKCE and redirect URI metrixbar://auth/callback.">
+      <locale lang="zh-Hans" label="OAuth 客户端 ID" help="使用支持 PKCE 的 Cloudflare OAuth 客户端，回调地址为 metrixbar://auth/callback。" />
+    </input>
+    <input name="session" type="secret" label="OAuth session" help="Saved automatically when you sign in. Leave blank.">
+      <locale lang="zh-Hans" label="OAuth 会话" help="登录后自动保存，请留空。" />
+    </input>
+    <input name="tray" type="select" default="auto" label="Menu bar">
+      <locale lang="zh-Hans" label="菜单栏" />
+      <option value="auto" label="Usage charges or account requests"><locale lang="zh-Hans" label="用量费或账户请求量" /></option>
+      <option value="traffic" label="Requests"><locale lang="zh-Hans" label="请求量" /></option>
+      <option value="workers" label="Worker requests"><locale lang="zh-Hans" label="Workers 请求量" /></option>
+      <option value="visits" label="Site visits"><locale lang="zh-Hans" label="网站访问次数" /></option>
+      <option value="icon" label="Icon only"><locale lang="zh-Hans" label="仅图标" /></option>
+    </input>
+    <input name="alerts" type="select" default="off" label="Notifications">
+      <locale lang="zh-Hans" label="通知" />
+      <option value="off" label="Panel only"><locale lang="zh-Hans" label="仅面板" /></option>
+      <option value="quota" label="Quota reminders"><locale lang="zh-Hans" label="额度提醒" /></option>
+      <option value="service" label="Service alerts"><locale lang="zh-Hans" label="服务告警" /></option>
+      <option value="all" label="All"><locale lang="zh-Hans" label="全部" /></option>
+    </input>
+  </inputs>
+  <script apis="app shell crypto auth match-media localStorage notification"><![CDATA[
+__WORKER__
+]]></script>
+</bar>

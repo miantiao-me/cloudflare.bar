@@ -1,0 +1,14 @@
+Remix Icon (loaded via Iconify `ri:*` names)
+Metrix.Bar loads the `ri:*` icons by name through Iconify. Preview screenshots
+use the same icon set. Licensed under the Apache License, Version 2.0 (see LICENSE).
+https://github.com/Remix-Design/RemixIcon
+
+Simple Icons (`simple-icons:cloudflare`, loaded via Iconify)
+Metrix.Bar loads the `simple-icons:cloudflare` icon by name through Iconify.
+Simple Icons metadata and icon definitions are released under CC0 1.0 Universal.
+https://github.com/simple-icons/simple-icons
+
+Cloudflare brand mark and trademarks
+Cloudflare and the Cloudflare logo are trademarks of Cloudflare, Inc.
+Brand assets retain their owners' rights.
+https://www.cloudflare.com/

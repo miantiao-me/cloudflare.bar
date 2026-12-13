@@ -1,0 +1,9 @@
+node_modules/
+pnpm-lock.yaml
+/dist/*
+!/dist/cloudflare.bar
+.env
+.env.*
+.DS_Store
+coverage/
+.vite/

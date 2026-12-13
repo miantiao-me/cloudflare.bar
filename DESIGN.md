@@ -1,0 +1,19 @@
+# Cloudflare
+
+Use [Linear Precision](https://artifact.cafe/a/linear-precision-tasteboard-ui-sdk-core-2i2es5) in a 400 × 584 DIP solid flyout. Use 16 DIP horizontal insets, 6 DIP control radii, tabular figures, hairlines and one orange series. Adapt the orange to #B44B06 on white and #FF974E on #121214. Keep the account, navigation and refresh status visible while results scroll. A single banner leads to the most important service alert or the active plan's usage. Account, Zones, Web and Usage remain in place when opening settings or alerts. Use a warm orange primary action, neutral secondary actions and a red confirmation with initial focus on Cancel. Show the current choice with a checkmark and the keyboard position with an outline. Above seven choices, use a scrollable popover with an arrow-key focus group. Put ranked names and values above a full-width proportional track. Empty values have no fill. Save the default tab per account and reset on collapse so notification destinations take precedence.
+
+When present, the host-managed API token takes precedence for every request. Clear account data on credential changes. Resume OAuth only when the API token is cleared. Skip billing requests in OAuth mode and offer token setup on Usage & cost.
+
+Cloudflare OAuth uses a desktop client with PKCE S256, a host-managed state and a scheme callback. Keep access tokens in memory. Serialize renewal per session and store the rotating refresh token in the host secret store. Each account owns its preference and notice cursors. Discard outdated asynchronous responses on account changes.
+
+Select edge traffic by requestSource = eyeball. Use the host IANA time zone for completed hours and local calendar days. Group by Unix timestamps to distinguish repeated hours. Use the same boundaries for rankings and comparisons. Show local times for refreshes, alerts and next reset. Keep billing dates explicitly in UTC. The 30-day range omits the previous period to stay within a 32-day retention window. RUM visits count page loads with an empty or external referrer. Report p75 from the complete time range with explicit sample weights. Hide unsupported metrics. Use SQL aggregates for totals independently of ranking limits.
+
+Prefer the current period from Billable Usage v1. For the restricted v2 fallback, POST a cost query and reject partial periods. Sum daily USD BilledCost by product in integer units before rounding to cents. Never add cumulative cost, fixed subscriptions or analytics estimates to reported charges. Discard incomplete, mixed-account, mixed-currency or mixed-period results. Keep only totals, coverage and product breakdown in memory. Distinguish zero charges from missing data.
+
+Show currency only for complete Cloudflare billing records. When unavailable, use account requests for the automatic tray metric and observed compute counters for usage summaries. Never infer remaining balances or time to exhaustion. Compare SQL counters with the selected plan’s published allowances. Keep the same limits for progress bars and quota reminders. Clamp UTC billing days independently in short months. Distinguish missing counters from reported zeroes.
+
+Use tooltips for icon-only actions and exact values behind abbreviated counts. Full names appear on hover only when clipped. Keep accessible labels independent of tooltips.
+
+Each compact notch wing has 36 DIP for content. Place the currency marker beside the logo. Keep the number, sign and magnitude suffix together on the right. Use the full amount in the expanded view.
+
+The read-only Inbox is optional. Read messages on binding or changes. Initial history is silent. Reconcile correlated alerts in event time. Keep alert details in memory and out of tray, widget, notch, logs and system notifications. Treat budget email subjects as informational. Never use messages to update billing totals.

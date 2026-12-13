@@ -1,0 +1,1728 @@
+<bar protocol-version="0" min-app-version="0.5.0" id="cloudflare" title="Cloudflare"
+     version="0.1.0" homepage="https://github.com/miantiao-me/cloudflare.bar"
+     category="analytics" icon="simple-icons:cloudflare" license="Apache-2.0"
+     description="Track Cloudflare traffic, Web Analytics, compute usage and alerts."
+     refresh="5m" pause-on-battery="true" widget="true" notch="true"
+     material="solid" open-mode="flyout">
+  <locale lang="zh-Hans" description="查看 Cloudflare 流量、网站体验、计算用量与告警。" />
+  <permissions>
+    <network origin="https://api.cloudflare.com" />
+    <network origin="https://dash.cloudflare.com" />
+    <inbox access="read" />
+  </permissions>
+  <inputs>
+    <input name="apiToken" type="secret" label="API Token" help="Takes priority over OAuth for all requests. Grant Account Settings Read and Account Analytics Read. Add Billing Read for usage charges.">
+      <locale lang="zh-Hans" label="API 令牌" help="填入后所有请求优先使用此令牌。请授予 Account Settings Read 和 Account Analytics Read，查看用量费还需 Billing Read。" />
+    </input>
+    <input name="clientId" type="string" label="OAuth Client ID" help="Use a Cloudflare public OAuth client with PKCE and redirect URI metrixbar://auth/callback.">
+      <locale lang="zh-Hans" label="OAuth 客户端 ID" help="使用支持 PKCE 的 Cloudflare OAuth 客户端，回调地址为 metrixbar://auth/callback。" />
+    </input>
+    <input name="session" type="secret" label="OAuth session" help="Saved automatically when you sign in. Leave blank.">
+      <locale lang="zh-Hans" label="OAuth 会话" help="登录后自动保存，请留空。" />
+    </input>
+    <input name="tray" type="select" default="auto" label="Menu bar">
+      <locale lang="zh-Hans" label="菜单栏" />
+      <option value="auto" label="Usage charges or account requests"><locale lang="zh-Hans" label="用量费或账户请求量" /></option>
+      <option value="traffic" label="Requests"><locale lang="zh-Hans" label="请求量" /></option>
+      <option value="workers" label="Worker requests"><locale lang="zh-Hans" label="Workers 请求量" /></option>
+      <option value="visits" label="Site visits"><locale lang="zh-Hans" label="网站访问次数" /></option>
+      <option value="icon" label="Icon only"><locale lang="zh-Hans" label="仅图标" /></option>
+    </input>
+    <input name="alerts" type="select" default="off" label="Notifications">
+      <locale lang="zh-Hans" label="通知" />
+      <option value="off" label="Panel only"><locale lang="zh-Hans" label="仅面板" /></option>
+      <option value="quota" label="Quota reminders"><locale lang="zh-Hans" label="额度提醒" /></option>
+      <option value="service" label="Service alerts"><locale lang="zh-Hans" label="服务告警" /></option>
+      <option value="all" label="All"><locale lang="zh-Hans" label="全部" /></option>
+    </input>
+  </inputs>
+  <script apis="app shell crypto auth match-media localStorage notification"><![CDATA[
+// src/format.ts
+var chinese = (locale) => /^zh(?:$|[-_])/i.test(locale);
+var zh = typeof navigator !== "undefined" && chinese(navigator.language);
+var t = (en, cn) => zh ? cn : en;
+async function syncLanguage() {
+	if (!await $metrix.caniuse("app.locale")) return;
+	const locale = await $metrix.system("app.locale");
+	if (locale && chinese(locale) !== zh) {
+		zh = chinese(locale);
+		$metrix.invalidate();
+	}
+}
+function count(n) {
+	if (n === void 0 || !Number.isFinite(n)) return "—";
+	if (n < 1e4) return String(Math.round(n));
+	if (zh) return n >= 1e8 ? +(n / 1e8).toFixed(2) + "亿" : +(n / 1e4).toFixed(2) + "万";
+	if (n >= 1e9) return +(n / 1e9).toFixed(2) + "B";
+	if (n >= 1e6) return +(n / 1e6).toFixed(2) + "M";
+	return +(n / 1e3).toFixed(1) + "K";
+}
+function bytes(n) {
+	if (n === void 0 || !Number.isFinite(n)) return "—";
+	if (n < 1e3) return n + " B";
+	const unit = n >= 0xe8d4a51000 ? 4 : n >= 1e9 ? 3 : n >= 1e6 ? 2 : 1;
+	return (n / 1e3 ** unit).toFixed(1) + " " + [
+		"B",
+		"KB",
+		"MB",
+		"GB",
+		"TB"
+	][unit];
+}
+var pad = (v) => String(v).padStart(2, "0");
+function calendar(ms, utc = false) {
+	const d = new Date(ms);
+	const month = utc ? d.getUTCMonth() : d.getMonth();
+	const date = utc ? d.getUTCDate() : d.getDate();
+	return zh ? month + 1 + "月" + date + "日" : "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month] + " " + date;
+}
+function localTime(ms) {
+	const d = new Date(ms);
+	return calendar(ms) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+function offset(ms) {
+	const minutes = -new Date(ms).getTimezoneOffset();
+	const n = Math.abs(minutes);
+	return minutes === 0 ? "UTC" : "UTC" + (minutes > 0 ? "+" : "−") + Math.floor(n / 60) + (n % 60 ? ":" + pad(n % 60) : "");
+}
+function notchNumber(value, money = false) {
+	const local = zh && !money && value < 1000000000000n;
+	const base = local ? 10000n : 1000n;
+	const units = local ? [
+		"",
+		"万",
+		"亿"
+	] : [
+		"",
+		"K",
+		"M",
+		"B",
+		"T",
+		"P"
+	];
+	let divisor = money ? 100n : 1n;
+	for (const unit of units) {
+		const decimals = money && !unit && value < 10000n ? 2 : unit && value < divisor * 10n ? 1 : 0;
+		const scale = 10n ** BigInt(decimals);
+		const rounded = (value * scale + divisor / 2n) / divisor;
+		if (rounded < base * scale) {
+			const whole = rounded / scale;
+			const fraction = String(rounded % scale).padStart(decimals, "0").replace(/0+$/, "");
+			return String(whole) + (fraction ? "." + fraction : "") + unit;
+		}
+		divisor *= base;
+	}
+	return local ? "1T" : "999P+";
+}
+function notchMoney(amount) {
+	if (amount.startsWith("<")) return "<0.01";
+	if (amount.startsWith(">")) return ">−.01";
+	const cents = BigInt(amount.replace(/^-?\$/, "").replace(".", ""));
+	return (amount.startsWith("-") ? "−" : "") + notchNumber(cents, true);
+}
+// src/auth.ts
+var dash = "https://dash.cloudflare.com/oauth2";
+var redirect = "metrixbar://auth/callback";
+var scopes = "account-settings.read account-analytics.read zone.read workers-scripts.metadata_read offline_access";
+var encode = (b) => btoa(String.fromCharCode(...b)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+function saved(id) {
+	try {
+		const v = JSON.parse($metrix.secret("session") || "null");
+		if (id && v?.id === id && v.refresh) return v;
+	} catch {}
+}
+var LoginRequired = class extends Error {};
+var Auth = class {
+	id;
+	apiToken;
+	token = "";
+	until = 0;
+	pending;
+	closed = false;
+	constructor(id, apiToken = "") {
+		this.id = id;
+		this.apiToken = apiToken;
+	}
+	get usesToken() {
+		return !!this.apiToken;
+	}
+	matches(id, token) {
+		return this.apiToken === token && (!!token || id === this.id);
+	}
+	async login() {
+		const verifier = encode(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(48)));
+		const challenge = encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+		const query = new URLSearchParams({
+			client_id: this.id,
+			response_type: "code",
+			scope: scopes,
+			code_challenge_method: "S256",
+			code_challenge: challenge
+		});
+		const { code, error } = await $metrix.auth.authorize({
+			callback: "scheme",
+			url: dash + "/auth?" + query + "&redirect_uri={{redirect_uri}}&state={{state}}"
+		});
+		if (!code || error) throw new LoginRequired();
+		await this.exchange({
+			grant_type: "authorization_code",
+			code,
+			code_verifier: verifier,
+			redirect_uri: redirect
+		});
+	}
+	async exchange(params) {
+		const res = await fetch(dash + "/token", {
+			method: "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				client_id: this.id,
+				...params
+			}).toString()
+		});
+		if (!res.ok) {
+			if (res.status === 400 || res.status === 401) throw new LoginRequired();
+			throw new Error("token");
+		}
+		const t = await res.json();
+		const refresh = t.refresh_token || params.refresh_token;
+		if (!refresh || !t.access_token || this.closed) throw new LoginRequired();
+		if (refresh !== params.refresh_token) await $metrix.setSecret("session", JSON.stringify({
+			id: this.id,
+			refresh
+		}));
+		this.token = t.access_token;
+		this.until = Date.now() + Math.max(0, t.expires_in - 60) * 1e3;
+		return this.token;
+	}
+	async access(stale) {
+		if (this.closed) throw new LoginRequired();
+		if (this.apiToken) return this.apiToken;
+		if (this.token && this.token !== stale && Date.now() < this.until) return this.token;
+		const session = saved(this.id);
+		if (!session) throw new LoginRequired();
+		return this.pending ??= this.exchange({
+			grant_type: "refresh_token",
+			refresh_token: session.refresh
+		}).finally(() => {
+			this.pending = void 0;
+		});
+	}
+	async logout() {
+		this.closed = true;
+		await this.pending?.catch(() => {});
+		const refresh = saved(this.id)?.refresh;
+		this.token = "";
+		await $metrix.deleteSecret("session");
+		if (!refresh) return true;
+		return (await fetch(dash + "/revoke", {
+			method: "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				client_id: this.id,
+				token: refresh,
+				token_type_hint: "refresh_token"
+			}).toString()
+		})).ok;
+	}
+};
+// src/api.ts
+function counter(value) {
+	if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return;
+	const n = Number(value);
+	return Number.isFinite(n) && n >= 0 ? n : void 0;
+}
+var ApiError = class extends Error {
+	status;
+	constructor(status) {
+		super(String(status));
+		this.status = status;
+	}
+};
+var Api = class {
+	auth;
+	retryAt = 0;
+	catalog;
+	constructor(auth) {
+		this.auth = auth;
+	}
+	async request(path, body) {
+		if (this.retryAt > Date.now()) throw new ApiError(429);
+		const send = (token) => fetch("https://api.cloudflare.com/client/v4" + path, {
+			redirect: "manual",
+			method: body ? "POST" : "GET",
+			headers: {
+				Authorization: "Bearer " + token,
+				...body ? { "Content-Type": "application/json" } : {}
+			},
+			body: body ? JSON.stringify(body) : void 0
+		});
+		const token = await this.auth.access();
+		let res = await send(token);
+		if (res.status === 401 && !this.auth.usesToken) res = await send(await this.auth.access(token));
+		return res;
+	}
+	async call(path, body) {
+		const res = await this.request(path, body);
+		if (res.status === 401) throw new LoginRequired();
+		if (!res.ok) {
+			const retry = res.headers.get("Retry-After");
+			if (retry) this.retryAt = Number.isFinite(+retry) ? Date.now() + Number(retry) * 1e3 : Date.parse(retry);
+			throw new ApiError(res.status);
+		}
+		return await res.json();
+	}
+	async list(path) {
+		const rows = [];
+		for (let page = 1;; page++) {
+			const { result, result_info: info } = await this.call(path + (page > 1 ? (path.includes("?") ? "&" : "?") + "page=" + page : ""));
+			if (!Array.isArray(result)) throw new ApiError(502);
+			rows.push(...result);
+			if (!info || (info.total_count != null ? rows.length >= info.total_count : page >= (info.total_pages ?? 1))) return rows;
+			if (!result.length || page >= 200) throw new ApiError(502);
+		}
+	}
+	async zone(account, id) {
+		const { result } = await this.call("/zones/" + id);
+		if (result?.id === id && result.account?.id === account && result.name) return {
+			id,
+			name: result.name
+		};
+	}
+	async inspect(id) {
+		const { datasets } = await this.call("/analytics/sql/introspection?account_tag=" + id + "&include_wae=false&include_lex=false");
+		this.catalog = new Set(datasets?.map((d) => d.name));
+	}
+	async sql(scope, table, fields, from, to, clause = "", filter = "", params = {}) {
+		const name = "events." + table;
+		if (this.catalog?.size && !this.catalog.has(name)) throw new ApiError(404);
+		const query = "SELECT " + fields + " FROM " + name + " WHERE timestamp >= $since AND timestamp < $until" + (filter ? " AND " + filter : "") + (clause ? " " + clause : "") + " FORMAT JSON";
+		const date = (d) => new Date(d).toISOString().replace(/\.\d+Z$/, "Z");
+		const { data } = await this.call("/analytics/sql", {
+			query,
+			scope,
+			params: {
+				since: date(from),
+				until: date(to),
+				...params
+			}
+		});
+		if (!Array.isArray(data)) throw new ApiError(502);
+		return data;
+	}
+};
+async function optional(promise) {
+	try {
+		return await promise;
+	} catch (e) {
+		if (e instanceof LoginRequired) throw e;
+		return;
+	}
+}
+// src/data.ts
+var day = 864e5;
+var tabs = [
+	"account",
+	"zone",
+	"web",
+	"usage"
+];
+var hour = day / 24;
+function periodEnd(now, period) {
+	const d = new Date(now);
+	return period === 1 ? now - (d.getMinutes() * 6e4 + d.getSeconds() * 1e3 + d.getMilliseconds()) : new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+function bucketTime(end, period, back) {
+	if (period === 1) return end - back * hour;
+	const d = new Date(end);
+	return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
+}
+function aggregate(rows, period, end, web = false) {
+	const n = period === 1 ? 24 : period;
+	const times = Array.from({ length: n }, (_, i) => bucketTime(end, period, n - i));
+	const since = bucketTime(end, period, period === 30 ? n : 2 * n);
+	const current = /* @__PURE__ */ new Map();
+	let previous = 0;
+	for (const row of rows) {
+		const time = Number(row.bucket) * 1e3;
+		if (!Number.isFinite(time)) throw new Error("Invalid time series");
+		if (time >= end || time < since) continue;
+		if (time < times[0]) {
+			const value = counter(web ? row.visits : row.hits);
+			previous = previous !== void 0 && value !== void 0 ? previous + value : void 0;
+			continue;
+		}
+		if (!times.includes(time) || current.has(time)) throw new Error("Unexpected bucket");
+		current.set(time, row);
+	}
+	function series(field) {
+		if (!current.size) return;
+		const points = [];
+		for (const time of times) {
+			const row = current.get(time);
+			const value = row ? counter(row[field]) : 0;
+			if (value === void 0) return;
+			points.push(value);
+		}
+		return {
+			points,
+			total: points.reduce((sum, value) => sum + value, 0)
+		};
+	}
+	const hits = series("hits");
+	return {
+		times,
+		previous,
+		primary: web ? series("visits") : hits,
+		hits,
+		transfer: web ? void 0 : series("transfer"),
+		errors: web ? void 0 : series("errors"),
+		clientErrors: web ? void 0 : series("clientErrors")
+	};
+}
+async function sites(api, id) {
+	const end = Date.now();
+	const data = await api.sql({ accountTag: id }, "rumPageloadEvents", "siteTag, requestHost, COUNT(*) AS hits", end - 7 * day, end, "GROUP BY siteTag, requestHost ORDER BY hits DESC LIMIT 500");
+	const names = /* @__PURE__ */ new Map();
+	for (const r of data) if (r.siteTag && !names.has(String(r.siteTag))) names.set(String(r.siteTag), String(r.requestHost));
+	return Array.from(names, ([id, name]) => ({
+		id,
+		name
+	}));
+}
+async function analytics(api, account, period, zone = "", site = "") {
+	const web = !!site;
+	const scope = zone ? { zoneTag: zone } : { accountTag: account };
+	const table = web ? "rumPageloadEvents" : "httpRequests";
+	const to = periodEnd(Date.now(), period);
+	const n = period === 1 ? 24 : period;
+	const from = bucketTime(to, period, n);
+	const tz = $metrix.timeZone || "UTC";
+	if (!/^[a-zA-Z0-9_+/-]+$/.test(tz)) throw new Error("Invalid host time zone");
+	const unit = period === 1 ? "HOUR" : "DAY";
+	const filter = web ? "siteTag = $site" : "requestSource = 'eyeball'";
+	const params = web ? { site } : {};
+	const fields = web ? "countIf(refererHost != requestHost OR refererHost = '') AS visits" : "SUM(edgeResponseBytes) AS transfer, countIf(edgeResponseStatus >= 500) AS errors, countIf(edgeResponseStatus >= 400 AND edgeResponseStatus < 500) AS clientErrors";
+	const trend = api.sql(scope, table, `toUnixTimestamp(toStartOfInterval(timestamp, INTERVAL '1' ${unit}, '${tz}')) AS bucket, COUNT(*) AS hits, ` + fields, period === 30 ? from : bucketTime(from, period, n), to, "GROUP BY bucket ORDER BY bucket LIMIT 64", filter, params);
+	const rank = (key) => api.sql(scope, table, key + " AS label, COUNT(*) AS hits", from, to, "GROUP BY label ORDER BY hits DESC LIMIT 10", filter, params);
+	const primary = web ? "requestPath" : zone ? "clientRequestHttpHost" : "zoneTag";
+	const [series, ranks, other, vital] = await Promise.all([
+		trend,
+		optional(rank(primary)),
+		web || zone ? optional(rank(web ? "refererHost" : "edgeResponseStatus")) : optional(api.sql(scope, table, "zoneTag AS label, COUNT(*) AS hits", from, to, "GROUP BY label ORDER BY hits DESC LIMIT 10", filter + " AND edgeResponseStatus >= 500")),
+		web ? optional(api.sql(scope, "rumWebvitalsEvents", "quantileWeighted(0.75, largestContentfulPaintUs, if(largestContentfulPaintUs > 0, sampleInterval, 0)) AS lcp, quantileWeighted(0.75, interactionToNextPaintUs, if(interactionToNextPaintUs > 0, sampleInterval, 0)) AS inp, quantileWeighted(0.75, cumulativeLayoutShift, sampleInterval) AS cls, COUNT(*) AS hits", from, to, "", filter, params)) : void 0
+	]);
+	return {
+		...aggregate(series, period, to, web),
+		period,
+		to,
+		ranks,
+		other,
+		vitals: Number(vital?.[0]?.hits) > 0 ? vital?.[0] : void 0,
+		at: Date.now()
+	};
+}
+async function resolveZones(api, account, dir, ids) {
+	if (dir.zonesUnavailable) return;
+	const missing = [...new Set(ids)].filter((id) => /^[a-f0-9]{32}$/.test(id) && !dir.zones.some((z) => z.id === id));
+	const details = await Promise.all(missing.map((id) => optional(api.zone(account, id))));
+	for (const zone of details) if (zone) dir.zones.push(zone);
+}
+async function directory(api, id) {
+	const root = "/accounts/" + id + "/workers/";
+	const [zones, workers, namespaces] = await Promise.all([
+		optional(api.list("/zones?account.id=" + id + "&per_page=50")),
+		optional(api.list(root + "scripts")),
+		optional(api.list(root + "durable_objects/namespaces?per_page=100")),
+		optional(api.inspect(id))
+	]);
+	const classes = namespaces?.every((n) => n.script && n.class) ? new Set(namespaces.map((n) => n.script + "/" + n.class)).size : void 0;
+	return {
+		zones: zones ?? [],
+		zonesUnavailable: !zones,
+		workers: workers?.length,
+		classes,
+		namespaces
+	};
+}
+// src/usage.ts
+var allowances = {
+	unknown: {
+		workerRequests: 0,
+		cpuMs: 0,
+		objectRequests: 0,
+		deployments: 0
+	},
+	free: {
+		workerRequests: 1e5,
+		cpuMs: 0,
+		objectRequests: 1e5,
+		deployments: 100
+	},
+	paid: {
+		workerRequests: 1e7,
+		cpuMs: 3e7,
+		objectRequests: 1e6,
+		deployments: 500
+	}
+};
+function cycle(now, anchor) {
+	const d = new Date(now);
+	const date = (m) => {
+		const y = d.getUTCFullYear();
+		return Date.UTC(y, m, Math.min(anchor, new Date(Date.UTC(y, m + 1, 0)).getUTCDate()));
+	};
+	const m = d.getUTCMonth() - (date(d.getUTCMonth()) > now ? 1 : 0);
+	return [date(m), date(m + 1)];
+}
+async function usage(api, id, plan, anchor) {
+	const at = Date.now();
+	const today = Math.floor(at / day) * day;
+	const [from, to] = plan === "paid" ? cycle(at, anchor) : [today, today + day];
+	const query = (kind, ranking = false) => {
+		const workers = kind === "workers";
+		const field = workers ? "scriptName" : "namespaceId";
+		const condition = workers ? "invocationType = 'fetch'" : "invocationType = 'http' OR invocationType = 'jsrpc' OR invocationType = 'alarm'";
+		return optional(api.sql({ accountTag: id }, workers ? "workersInvocations" : "durableObjectsInvocations", (ranking ? field + " AS label, " : "") + "countIf(" + condition + ") AS requests" + (workers && !ranking ? ", SUM(cpuTimeUs) AS cpu" : ""), from, at, ranking ? "GROUP BY label ORDER BY requests DESC LIMIT 5" : "", "isPreview = 0"));
+	};
+	const [workers, objects, topWorkers, topObjects] = await Promise.all([
+		query("workers"),
+		query("objects"),
+		query("workers", true),
+		query("objects", true)
+	]);
+	const cpu = counter(workers?.[0]?.cpu);
+	return {
+		workerRequests: counter(workers?.[0]?.requests),
+		objectRequests: counter(objects?.[0]?.requests),
+		cpuMs: cpu === void 0 ? void 0 : cpu / 1e3,
+		topWorkers,
+		topObjects,
+		from,
+		to,
+		plan,
+		at
+	};
+}
+function quotaLevel(data) {
+	const limits = allowances[data.plan];
+	let highest = 0;
+	for (const key of [
+		"workerRequests",
+		"objectRequests",
+		"cpuMs"
+	]) {
+		const used = data[key];
+		if (limits[key] && used !== void 0) highest = Math.max(highest, used / limits[key]);
+	}
+	return highest >= 1 ? 2 : highest >= .8 ? 1 : 0;
+}
+// src/billing.ts
+function units(value) {
+	const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
+	if (!m) throw new Error("Invalid cost");
+	const precision = 18 + Number(m[4] ?? 0) - (m[3]?.length ?? 0);
+	if (precision < 0 || precision > 36) throw new Error("Unsupported precision");
+	return BigInt(m[1] + m[2] + (m[3] ?? "")) * 10n ** BigInt(precision);
+}
+function display(value) {
+	const cents = ((value < 0n ? -value : value) + 5n * 10n ** 15n) / 10n ** 16n;
+	if (cents === 0n && value !== 0n) return value < 0n ? ">-$0.01" : "<$0.01";
+	return (value < 0n ? "-$" : "$") + cents / 100n + "." + String(cents % 100n).padStart(2, "0");
+}
+function parseBill(raw, id, now) {
+	const body = JSON.parse(raw.replace(/("BilledCost"\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g, "$1\"$2\""));
+	const rows = body.result;
+	if (!body.success || !Array.isArray(rows) || body.result_info?.total_count > rows.length || body.result_info?.total_pages > 1) throw new Error("Incomplete charges");
+	const products = /* @__PURE__ */ new Map();
+	let total = 0n, from = 0, through = 0;
+	for (const r of rows) {
+		const start = Date.parse(r.BillingPeriodStart);
+		const end = Date.parse(r.ChargePeriodEnd);
+		if (r.BillingPeriodEnd) {
+			const periodEnd = Date.parse(r.BillingPeriodEnd);
+			if (!Number.isFinite(periodEnd) || periodEnd <= start || end > periodEnd) throw new Error("Invalid billing period");
+			if (periodEnd <= now) continue;
+		}
+		if (r.BillingAccountId !== id || r.ChargeCategory !== "Usage" || r.BillingCurrency !== "USD" || !(start <= now && end > start) || typeof r.BilledCost !== "string" || from && start !== from) throw new Error("Incompatible charges");
+		from = start;
+		through = Math.max(through, end);
+		const amount = units(r.BilledCost);
+		const name = r.ServiceFamilyName || r.x_ProductFamilyName || "Cloudflare";
+		products.set(name, (products.get(name) ?? 0n) + amount);
+		total += amount;
+	}
+	if (!products.size) return;
+	return {
+		from,
+		through,
+		amount: display(total),
+		products: [...products].filter(([, v]) => v !== 0n).sort((a, b) => a[1] === b[1] ? 0 : a[1] > b[1] ? -1 : 1).map(([name, value]) => ({
+			name,
+			amount: display(value)
+		}))
+	};
+}
+async function billing(api, id, anchor) {
+	const at = Date.now();
+	const base = "/accounts/" + id;
+	try {
+		let response = await api.request(base + "/billable-usage");
+		const fallback = [
+			401,
+			403,
+			404
+		].includes(response.status);
+		const [from] = cycle(at, anchor);
+		if (fallback) response = await api.request(base + "/billable/usage", {
+			Metric: "cost",
+			TimePeriod: {
+				From: new Date(from).toISOString(),
+				To: new Date(at).toISOString()
+			}
+		});
+		if (!response.ok) return {
+			at,
+			status: [401, 403].includes(response.status) ? "denied" : "unavailable"
+		};
+		const bill = parseBill(await response.text(), id, at);
+		if (!bill) return {
+			at,
+			status: "empty"
+		};
+		if (fallback && bill.from < from) return {
+			at,
+			status: "unavailable"
+		};
+		return {
+			at,
+			bill,
+			status: "ok"
+		};
+	} catch {
+		return {
+			at,
+			status: "unavailable"
+		};
+	}
+}
+// src/inbox.ts
+function hash(s) {
+	let n = 0;
+	for (const c of s) n = Math.imul(n, 31) + c.charCodeAt(0) | 0;
+	return String(n);
+}
+function parseAlert(raw, account, time) {
+	let a;
+	try {
+		a = JSON.parse(raw);
+	} catch {
+		return;
+	}
+	if (!a || typeof a.text !== "string") return;
+	const id = a.account_id || a.data?.account_tag;
+	if (id && id !== account) return;
+	if (!id && !a.alert_type && !a.name && !a.policy_id) {
+		if (!a.text.includes("test message sent from https://cloudflare.com")) return;
+		return {
+			kind: "test",
+			title: "",
+			key: "test",
+			state: "event",
+			ts: time,
+			read: true
+		};
+	}
+	const ts = Number.isSafeInteger(a.ts) && Number(a.ts) > 0 && Number(a.ts) < 1e11 ? Number(a.ts) : time;
+	const key = String(a.alert_correlation_id || hash([
+		a.policy_id,
+		a.alert_type,
+		a.text,
+		Math.floor(ts / 300)
+	].join("/")));
+	const state = !id || !a.alert_correlation_id ? "event" : a.alert_event === "ALERT_STATE_EVENT_END" ? "resolved" : a.alert_event === "ALERT_STATE_EVENT_START" ? "active" : "event";
+	return {
+		key: (id ? "event-" : "info-") + hash(key),
+		detail: a.text.slice(0, 1e3),
+		ts,
+		kind: id ? "service" : "info",
+		state,
+		zone: id ? a.data?.zone_tag : void 0,
+		title: String(a.policy_name || a.name || a.alert_type || a.text).slice(0, 140),
+		read: false
+	};
+}
+function mergeAlerts(items, next) {
+	const index = items.findIndex((a) => a.key === next.key);
+	if (index !== -1) {
+		const old = items[index];
+		if (old.ts > next.ts || old.ts === next.ts && (old.state === "resolved" || old.state === next.state)) return false;
+		if (old.state === next.state) next.read = old.read;
+		items.splice(index, 1, next);
+		return old.state !== next.state;
+	}
+	items.push(next);
+	return true;
+}
+function readPref(key, fallback) {
+	try {
+		return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback;
+	} catch {
+		return fallback;
+	}
+}
+function save(key, value) {
+	localStorage.setItem(key, JSON.stringify(value));
+}
+async function messages(account, box, prior, cursor) {
+	const list = [...prior];
+	let high = Math.max(0, cursor), before;
+	const changed = /* @__PURE__ */ new Map();
+	for (;;) {
+		const rows = await $metrix.inbox.list(box, {
+			limit: 30,
+			before
+		});
+		if (!rows.length) break;
+		high = Math.max(high, rows[0].seq);
+		for (const row of rows) {
+			if (row.seq <= cursor) break;
+			let alert;
+			if (row.source === "email") alert = {
+				kind: "mail",
+				title: (row.subject || "").slice(0, 140),
+				key: "email-" + row.seq,
+				ts: row.received_at,
+				state: "event",
+				read: false
+			};
+			else if (row.source === "webhook" && row.size <= 131072) {
+				const bytes = await $metrix.inbox.read(box, row.seq);
+				alert = parseAlert(new TextDecoder().decode(bytes), account, row.received_at);
+			}
+			if (alert && mergeAlerts(list, alert)) changed.set(alert.key, row.seq);
+		}
+		before = rows.at(-1).seq;
+		if (cursor <= 0 || before <= cursor || rows.length < 30) break;
+	}
+	const recent = list.sort((a, b) => b.ts - a.ts).slice(0, 30);
+	return {
+		list: recent,
+		cursor: high,
+		highFor: (a) => changed.get(a.key) ?? -1,
+		notify: recent.find((a) => changed.has(a.key) && a.kind === "service" && a.state !== "resolved" && !a.read)
+	};
+}
+// src/state.ts
+var defaults = {
+	defaultTab: "account",
+	plan: "unknown",
+	anchor: 1,
+	zone: "",
+	site: "",
+	box: ""
+};
+var paint = () => $metrix.invalidate();
+var store = {
+	inputs: {},
+	phase: "setup",
+	accounts: [],
+	id: "",
+	page: "account",
+	period: 1,
+	metric: "primary",
+	config: { ...defaults },
+	dir: { zones: [] },
+	sites: [],
+	boxes: [],
+	usage: void 0,
+	billing: void 0,
+	traffic: /* @__PURE__ */ new Map(),
+	refresh: "idle",
+	get busy() {
+		return this.phase === "connecting" || this.phase === "logout" || this.refresh !== "idle";
+	},
+	problem: "",
+	alerts: [],
+	expanded: "",
+	inboxError: false,
+	activity: 0
+};
+var s = store;
+var api;
+var generation = 0;
+var inboxRun = 0;
+var cursor = -1;
+var key = () => "cloudflare:" + s.id;
+var inboxKey = () => key() + ":inbox:" + s.config.box;
+var trafficKey = (page, period = s.period) => [
+	page,
+	period,
+	page === "zone" ? s.config.zone : page === "web" ? s.config.site : ""
+].join("/");
+var report = (page) => s.traffic.get(trafficKey(page));
+var openSettings = (section = "inputs") => void $metrix.settings.open({ section }).catch(() => {});
+function clear() {
+	s.refresh = "idle";
+	nextDirectoryRefresh = 0;
+	generation++;
+	inboxRun++;
+	cursor = -1;
+	s.id = "";
+	s.metric = "primary";
+	s.period = 1;
+	s.config = { ...defaults };
+	s.traffic.clear();
+	s.dir = { zones: [] };
+	s.usage = void 0;
+	s.billing = void 0;
+	s.sites = [];
+	s.alerts = [];
+	s.expanded = "";
+	s.boxes = [];
+	s.inboxError = false;
+	s.activity = 0;
+	s.page = defaults.defaultTab;
+	s.problem = "";
+}
+function usingToken() {
+	return api.auth.usesToken;
+}
+function init(inputs = {}) {
+	const id = inputs.clientId?.trim() || "";
+	let token = "";
+	try {
+		token = $metrix.secret("apiToken")?.trim() ?? "";
+	} catch {}
+	if (!api || !api.auth.matches(id, token)) {
+		clear();
+		s.accounts = [];
+		api = new Api(new Auth(id, token));
+		s.phase = token || saved(id) ? "pending" : id ? "login" : "setup";
+	}
+	s.inputs = {
+		clientId: id,
+		tray: inputs.tray,
+		alerts: inputs.alerts
+	};
+}
+function failure(e) {
+	if (e instanceof LoginRequired) {
+		clear();
+		s.accounts = [];
+		s.phase = "expired";
+		return;
+	}
+	if (!s.id) s.phase = usingToken() || saved(s.inputs.clientId ?? "") ? "error" : "login";
+	s.problem = e instanceof ApiError && e.status === 403 ? t("Read permission required", "缺少读取权限") : e instanceof ApiError && e.status === 429 ? t("Query limit reached. Try a shorter range.", "查询受限，请缩短时段") : t("Could not refresh. Retry.", "刷新失败，请重试");
+}
+async function connect(login = false) {
+	if (s.busy) return;
+	const seq = ++generation;
+	s.phase = "connecting";
+	s.problem = "";
+	paint();
+	try {
+		if (login && !usingToken()) await api.auth.login();
+		if (seq !== generation) return;
+		const accounts = await api.list("/accounts?per_page=50");
+		if (seq !== generation) return;
+		s.accounts = accounts;
+		if (!accounts.length) {
+			s.phase = "error";
+			s.problem = t("No accessible accounts", "没有可访问的账户");
+			return;
+		}
+		const id = readPref("active", "");
+		await selectAccount(accounts.find((a) => a.id === id)?.id ?? accounts[0].id);
+	} catch (e) {
+		if (seq === generation) failure(e);
+	} finally {
+		if (seq === generation) paint();
+	}
+}
+async function logout() {
+	if (s.busy || usingToken()) return;
+	const auth = api.auth;
+	for (const { id } of s.accounts) {
+		const prefix = "cloudflare:" + id;
+		const box = readPref(prefix, defaults).box;
+		for (const suffix of [
+			"",
+			":inbox:" + box,
+			":level:free",
+			":level:paid"
+		]) localStorage.removeItem(prefix + suffix);
+	}
+	localStorage.removeItem("active");
+	clear();
+	s.accounts = [];
+	s.phase = "logout";
+	paint();
+	const seq = generation;
+	const revoked = await auth.logout().catch(() => false);
+	if (seq !== generation) return;
+	if (!revoked) s.problem = t("Check access in Cloudflare", "请在 Cloudflare 核对授权");
+	api = new Api(new Auth(s.inputs.clientId ?? ""));
+	s.phase = "login";
+	paint();
+}
+async function selectAccount(id) {
+	clear();
+	s.id = id;
+	s.config = {
+		...defaults,
+		...readPref(key(), {})
+	};
+	if (!Object.hasOwn(allowances, s.config.plan)) s.config.plan = defaults.plan;
+	if (!tabs.includes(s.config.defaultTab)) s.config.defaultTab = defaults.defaultTab;
+	returnHome();
+	save("active", id);
+	s.phase = "ready";
+	api = new Api(api.auth);
+	await Promise.all([refresh(true), syncInbox()]);
+}
+function configure(patch) {
+	if (patch.box !== void 0 && patch.box !== s.config.box) {
+		localStorage.removeItem(inboxKey());
+		s.alerts = [];
+		s.expanded = "";
+		cursor = -1;
+		inboxRun++;
+	}
+	s.config = {
+		...s.config,
+		...patch
+	};
+	save(key(), s.config);
+	if (patch.box !== void 0) syncInbox();
+	if (patch.plan || patch.anchor) {
+		s.usage = void 0;
+		if (patch.anchor) s.billing = void 0;
+		refresh();
+	}
+	paint();
+}
+function notify(kind) {
+	if (![kind, "all"].includes(s.inputs.alerts ?? "off")) return;
+	const open = () => {
+		navigate(kind === "quota" ? "usage" : "alerts");
+		$metrix.panel.open().catch(() => {});
+	};
+	try {
+		const notification = new Notification("Cloudflare", {
+			body: kind === "quota" ? t("Review compute usage", "请查看计算用量") : t("New account alert", "收到新的账户告警"),
+			tag: "cloudflare-" + kind
+		});
+		notification.onclick = open;
+	} catch {}
+	if (kind === "service" && $metrix.platform !== "linux") {
+		s.activity = Date.now() + 3e4;
+		$metrix.notch?.setState("expanded", { durationMs: 6e3 }).catch(() => {});
+	}
+}
+async function syncInbox() {
+	if (!s.id) return;
+	const seq = ++inboxRun;
+	try {
+		if (!await $metrix.caniuse("inbox.boxes")) {
+			if (seq === inboxRun) {
+				s.boxes = [];
+				s.alerts = [];
+				s.expanded = "";
+			}
+			return;
+		}
+		const boxes = await $metrix.inbox.boxes();
+		if (seq !== inboxRun) return;
+		s.boxes = boxes;
+		s.inboxError = false;
+		const box = boxes.find((b) => b.id === s.config.box);
+		if (!box) {
+			s.alerts = [];
+			s.expanded = "";
+			cursor = -1;
+			localStorage.removeItem(inboxKey());
+			return;
+		}
+		const next = await messages(s.id, box.id, s.alerts, cursor);
+		if (seq !== inboxRun) return;
+		const meta = readPref(inboxKey(), {
+			high: -1,
+			read: []
+		});
+		s.alerts = next.list.map((a) => ({
+			...a,
+			read: a.read || meta.read.includes(a.key + a.ts)
+		}));
+		cursor = next.cursor;
+		persistInbox();
+		if (next.notify && meta.high >= 0 && next.highFor(next.notify) > meta.high) {
+			notify("service");
+			refresh(true);
+		}
+	} catch {
+		if (seq === inboxRun) s.inboxError = true;
+	} finally {
+		if (seq === inboxRun) paint();
+	}
+}
+function persistInbox() {
+	save(inboxKey(), {
+		high: cursor,
+		read: s.alerts.filter((a) => a.read).map((a) => a.key + a.ts)
+	});
+}
+function readAlert(a) {
+	a.read = true;
+	persistInbox();
+	s.expanded = s.expanded === a.key ? "" : a.key;
+	paint();
+}
+function returnHome() {
+	s.page = s.config.defaultTab;
+	s.expanded = "";
+	s.metric = "primary";
+}
+function navigate(page, id) {
+	if (s.phase !== "ready") return;
+	if (s.page !== page) s.metric = "primary";
+	s.page = page;
+	s.expanded = "";
+	if (id) configure(page === "zone" ? { zone: id } : { site: id });
+	paint();
+	if (page === "alerts" || page === "settings") syncInbox();
+	else refresh();
+}
+function recordUsage(data) {
+	const { plan, from, workerRequests, objectRequests, cpuMs } = data;
+	if (workerRequests === void 0 && objectRequests === void 0 && cpuMs === void 0) {
+		if (s.usage && data.at >= s.usage.to) s.usage = void 0;
+		throw new Error("usage");
+	}
+	s.usage = data;
+	if (plan === "unknown") return;
+	const level = quotaLevel(data);
+	const stamp = key() + ":level:" + plan;
+	const prev = readPref(stamp, {
+		from: 0,
+		level: 0
+	});
+	if (level > (prev.from === from ? prev.level : 0)) notify("quota");
+	if (level > 0 || workerRequests !== void 0 && objectRequests !== void 0 && (plan !== "paid" || cpuMs !== void 0)) save(stamp, {
+		from,
+		level
+	});
+}
+var nextDirectoryRefresh = 0;
+async function refresh(force = false) {
+	if (!s.id || s.phase !== "ready") return;
+	if (s.refresh !== "idle") {
+		if (force) s.refresh = "manual";
+		else if (s.refresh === "running") s.refresh = "queued";
+		return;
+	}
+	s.refresh = "running";
+	const seq = generation;
+	const { page, period, config, id } = s;
+	const now = Date.now();
+	if (force) s.problem = "";
+	paint();
+	try {
+		if (force || now >= nextDirectoryRefresh) {
+			const dir = await directory(api, id);
+			if (seq !== generation) return;
+			if (s.config.zone) await resolveZones(api, id, dir, [s.config.zone]);
+			if (seq !== generation) return;
+			s.dir = dir;
+			nextDirectoryRefresh = now + (dir.zonesUnavailable || dir.workers === void 0 || !dir.namespaces ? 3e5 : 36e5);
+			if (dir.zones.length && !dir.zones.some((z) => z.id === s.config.zone)) s.config.zone = dir.zones[0].id;
+		}
+		const tasks = [];
+		const load = async (p) => {
+			if (p === "web" && (!s.sites.length || force)) {
+				const data = await sites(api, id);
+				if (seq !== generation) return;
+				s.sites = data;
+				if (!data.some((r) => r.id === s.config.site)) s.config.site = data[0]?.id ?? "";
+			}
+			const zone = p === "zone" ? s.config.zone : "";
+			const site = p === "web" ? s.config.site : "";
+			if (p === "zone" && !zone || p === "web" && !site) return;
+			const k = trafficKey(p, period);
+			const cached = s.traffic.get(k);
+			if (!force && cached && now - cached.at < 3e5 && cached.to === periodEnd(now, period)) return;
+			const result = await analytics(api, id, period, zone, site);
+			if (seq !== generation) return;
+			s.traffic.set(k, result);
+			if (p === "account") {
+				const ranks = [...result.ranks ?? [], ...result.other ?? []];
+				await resolveZones(api, id, s.dir, ranks.map((r) => String(r.label)));
+			}
+		};
+		tasks.push(load("account"));
+		if (page === "zone") tasks.push(load("zone"));
+		if (page === "web" || s.inputs.tray === "visits") tasks.push(load("web"));
+		if (usingToken() && (!s.billing || force || now - s.billing.at >= 36e5 || now >= (s.usage?.to ?? Infinity))) tasks.push(billing(api, id, config.anchor).then((result) => {
+			if (seq === generation && config.anchor === s.config.anchor) s.billing = result;
+		}));
+		if (force || !s.usage || now - s.usage.at >= 9e5 || now >= s.usage.to) tasks.push(usage(api, id, config.plan, config.anchor).then((data) => {
+			if (seq !== generation || config.plan !== s.config.plan || config.anchor !== s.config.anchor) return;
+			recordUsage(data);
+		}));
+		const results = await Promise.allSettled(tasks);
+		const failed = results.find((r) => r.status === "rejected" && r.reason instanceof LoginRequired) ?? results.find((r) => r.status === "rejected");
+		if (failed?.status === "rejected") throw failed.reason;
+		if (seq === generation) s.problem = "";
+	} catch (e) {
+		if (seq === generation) failure(e);
+	} finally {
+		if (seq === generation) finishRefresh();
+	}
+}
+function finishRefresh() {
+	const pending = s.refresh;
+	s.refresh = "idle";
+	if (pending === "queued" || pending === "manual") refresh(pending === "manual");
+	else paint();
+}
+function setPeriod(p) {
+	s.period = p;
+	refresh();
+}
+// src/controls.ts
+function n(type, props = {}, ...children) {
+	return {
+		type,
+		props,
+		children: children.filter((c) => !!c)
+	};
+}
+var media = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : void 0;
+media?.addEventListener("change", paint);
+var accent = "";
+var muted = "";
+var bg = "";
+var ink = "";
+var line = "";
+var hover = "";
+function theme() {
+	const dark = media?.matches;
+	accent = dark ? "#ff974e" : "#b44b06";
+	muted = dark ? "#a1a1aa" : "#62626d";
+	bg = dark ? "#121214" : "#ffffff";
+	ink = dark ? "#ededed" : "#19191d";
+	line = dark ? "#2b2b30" : "#e5e5e8";
+	hover = dark ? "#ffffff12" : "#11111b0c";
+}
+var text = (value, fontSize = 13, textColor = ink, fontWeight = 400, props = {}) => n("Text", {
+	text: value,
+	fontSize,
+	textColor,
+	fontWeight,
+	fontFeatures: "tnum",
+	minWidth: 0,
+	shrink: 1,
+	singleLine: true,
+	...props
+});
+var label = (v) => text(v, 12, muted);
+var note = (v) => text(v, 12, muted, 400, { singleLine: false });
+var space = () => n("Spacer");
+var row = (...children) => n("Row", {
+	gap: 8,
+	alignItems: "center",
+	fillWidth: true
+}, ...children);
+var column = (gap, ...children) => n("Column", {
+	gap,
+	fillWidth: true,
+	shrink: 0
+}, ...children);
+var divider = () => n("Box", {
+	background: line,
+	height: 1,
+	fillWidth: true,
+	shrink: 0
+});
+var icon = (name, color = muted, size = 16) => n("Icon", {
+	name,
+	fontSize: size,
+	width: size,
+	height: size,
+	textColor: color,
+	shrink: 0
+});
+var mark = "simple-icons:cloudflare";
+function button(key, title, click, content, props = {}) {
+	return n("ButtonBase", {
+		key,
+		label: title,
+		onClick: click,
+		center: true,
+		height: 30,
+		radius: 6,
+		cursor: "pointer",
+		focusRingColor: accent,
+		hover: { background: hover },
+		pressed: { background: line },
+		...props
+	}, content);
+}
+var action = (key, title, name, fn, active = false) => button(key, title, fn, icon("ri:" + name, active ? accent : muted), {
+	width: 30,
+	tooltip: title
+});
+function command(key, title, click, kind = "secondary", disabled = false) {
+	const red = media?.matches ? "#ff9189" : "#b42318";
+	const solid = kind === "primary" || kind === "confirm";
+	return button(key, title, click, text(title, 13, solid ? bg : kind === "danger" ? red : ink, 550), {
+		height: kind === "primary" ? 36 : 32,
+		padding: [0, 14],
+		...kind === "cancel" || kind === "confirm" ? { grow: 1 } : { fillWidth: true },
+		background: solid ? kind === "confirm" ? red : accent : kind === "danger" ? red + "12" : hover,
+		focusRingColor: kind === "confirm" || kind === "danger" ? red : accent,
+		hover: solid ? { opacity: .88 } : { background: kind === "danger" ? red + "24" : line },
+		pressed: { opacity: .72 },
+		disabled,
+		disabledStyle: { opacity: .5 },
+		cursor: disabled ? "default" : "pointer",
+		autoFocus: kind === "cancel"
+	});
+}
+function select(key, items, value, onChange) {
+	const current = items.find((item) => item.id === value)?.name || value || "—";
+	const compact = key === "metric" || key === "account";
+	const width = key === "metric" ? 136 : key === "account" ? 128 : void 0;
+	const trigger = {
+		...width ? { width } : { fillWidth: true },
+		minWidth: 0,
+		height: compact ? 28 : 32,
+		padding: [0, 9],
+		gap: 6,
+		tw: "flex-row items-center cursor-pointer rounded-md",
+		background: key === "account" ? "#00000000" : hover,
+		focusRingColor: accent,
+		hover: { background: line },
+		pressed: { background: accent + "20" }
+	};
+	const content = [text(current, compact ? 12 : 13, ink, 500, {
+		grow: 1,
+		tooltipTruncated: true
+	}), icon("ri:arrow-down-s-line", muted, 15)];
+	const popup = {
+		padding: 4,
+		margin: [3, 0],
+		radius: 8,
+		background: bg,
+		border: [1, line],
+		width: compact ? key === "account" ? 216 : 160 : 368,
+		tw: "shadow-md"
+	};
+	const option = ({ id, name }) => [text(name, 12, id === value ? accent : ink, id === value ? 600 : 450, {
+		grow: 1,
+		tooltipTruncated: true
+	}), id === value ? icon("ri:check-line", accent, 14) : n("Box", {
+		width: 14,
+		shrink: 0
+	})];
+	const itemStyle = {
+		height: 30,
+		padding: [0, 8],
+		gap: 8,
+		radius: 5,
+		fillWidth: true,
+		shrink: 0,
+		tw: "flex-row items-center cursor-pointer",
+		focusRingColor: accent,
+		focusRingOffset: -2,
+		hover: { background: hover },
+		pressed: { background: line }
+	};
+	if (items.length > 7) {
+		const menu = "picker-" + key;
+		const open = store.expanded === menu;
+		const toggle = () => {
+			store.expanded = open ? "" : menu;
+			paint();
+		};
+		return n("Column", width ? { width } : { fillWidth: true }, n("ButtonBase", {
+			...trigger,
+			key,
+			label: current,
+			expanded: open,
+			onClick: toggle
+		}, ...content), open && n("PopoverBase", {
+			key: menu,
+			open: true,
+			anchor: key,
+			onDismiss: toggle
+		}, n("Part", {
+			name: "panel",
+			...popup
+		}, n("Scroll", {
+			height: 210,
+			fillWidth: true
+		}, n("Column", {
+			fillWidth: true,
+			focusGroup: "vertical"
+		}, ...items.map((item) => n("ButtonBase", {
+			...itemStyle,
+			key: "option-" + item.id,
+			label: item.name,
+			autoFocus: item.id === value,
+			focusVisible: { background: hover },
+			onClick: () => {
+				store.expanded = "";
+				onChange(item.id);
+				paint();
+			}
+		}, ...option(item))))))));
+	}
+	return n("SelectBase", {
+		key,
+		value,
+		label: current,
+		onChange
+	}, n("Part", {
+		name: "trigger",
+		...trigger
+	}, ...content), n("Part", {
+		name: "popup",
+		...popup
+	}, ...items.map((item) => n("Part", {
+		...itemStyle,
+		name: "item",
+		key: "option-" + item.id,
+		label: item.name,
+		value: item.id,
+		highlighted: { background: hover }
+	}, ...option(item)))));
+}
+// src/charts.ts
+var period = (v = store.period) => v === 1 ? t("24h", "24小时") : t(v + "d", v + "天");
+var tone = (value) => value >= .8 ? accent : muted;
+var pct = (value, total) => value !== void 0 && total ? (value / total * 100).toFixed(2) + "%" : "—";
+var pointTime = (d, i) => d.period === 1 ? localTime(d.times[i]) : calendar(d.times[i]);
+function chart(data, height = 82, points = data.primary?.points, name = t("Requests", "请求量"), transfer = false) {
+	if (!points) return;
+	return n("Chart", {
+		type: "area",
+		height,
+		fillWidth: true,
+		axes: false,
+		grid: false,
+		appear: false,
+		hover: true,
+		strokeWidth: 2,
+		series: [{
+			name,
+			color: accent,
+			fill: {
+				from: .22,
+				to: .01
+			},
+			points: points.map((y, x) => ({
+				x,
+				y,
+				label: pointTime(data, x) + (data.period === 1 ? " " + offset(data.times[x]) : ""),
+				valueLabel: transfer ? bytes(y) : String(y)
+			}))
+		}]
+	});
+}
+function metrics(d, web) {
+	const v = d.vitals;
+	return web ? [
+		[t("Page views", "浏览量"), count(d.hits?.total)],
+		["LCP p75", v && +v.lcp > 0 ? (+v.lcp / 1e6).toFixed(2) + " s" : "—"],
+		["INP p75", v && +v.inp > 0 ? Math.round(+v.inp / 1e3) + " ms" : "—"]
+	] : [
+		[t("Transfer", "传输量"), bytes(d.transfer?.total)],
+		["4xx", pct(d.clientErrors?.total, d.hits?.total)],
+		["5xx", pct(d.errors?.total, d.hits?.total)]
+	];
+}
+function track(fraction, color) {
+	const width = Math.round(368 * Math.min(1, fraction));
+	return n("Row", {
+		height: 4,
+		radius: 2,
+		background: line,
+		fillWidth: true
+	}, fraction > 0 && n("Box", {
+		height: 4,
+		radius: 2,
+		width: Math.max(1, width),
+		background: color
+	}));
+}
+function rank(title, list, kind = "") {
+	const value = (r) => counter(kind === "worker" || kind === "object" ? r.requests : r.hits);
+	const max = Math.max(0, ...(list ?? []).map((r) => value(r) ?? 0));
+	return column(7, row(label(title), space(), label(kind === "web" ? t("Views", "浏览量") : kind === "zone" && store.metric === "errors" ? "5xx" : t("Requests", "请求量"))), ...list?.length ? list.map((r, i) => {
+		const id = String(r.label);
+		const amount = value(r);
+		let name = id;
+		if (kind === "zone") name = store.dir.zones.find((z) => z.id === id)?.name ?? id.slice(0, 8);
+		if (kind === "object") {
+			const obj = store.dir.namespaces?.find((o) => o.id === id);
+			name = obj?.class ? obj.script + " / " + obj.class : id.slice(0, 10);
+		}
+		if (kind === "web") name = id.split(/[?#]/)[0] || t("Direct", "直接访问");
+		const content = column(5, row(text(name, 13, ink, 400, { tooltipTruncated: true }), space(), text(count(amount), 13, ink, 500, {
+			shrink: 0,
+			...amount !== void 0 && count(amount) !== String(amount) ? { tooltip: String(amount) } : {}
+		}), kind === "zone" && icon("ri:arrow-right-s-line", muted, 13)), track(max > 0 && amount !== void 0 ? amount / max : 0, i === 0 ? accent : accent + "99"));
+		return kind === "zone" ? button("zone-" + i, name, () => navigate("zone", id), content, {
+			fillWidth: true,
+			height: 36
+		}) : content;
+	}) : [label(list ? t("No activity", "暂无数据") : t("Unavailable", "暂不可用"))]);
+}
+// src/usage-view.ts
+function summary() {
+	const amount = store.billing?.bill?.amount;
+	if (amount) return t("Account usage charges · ", "账户用量费 · ") + amount;
+	if (store.config.plan === "unknown") return t("Set Workers plan", "设置 Workers 套餐");
+	const usage = store.usage;
+	if (usage?.workerRequests !== void 0) return t("Workers fetches · ", "Workers 请求 · ") + count(usage.workerRequests);
+	if (usage?.objectRequests !== void 0) return t("DO calls · ", "DO 调用 · ") + count(usage.objectRequests);
+	return store.busy ? t("Loading usage…", "加载用量中…") : t("Usage unavailable", "用量暂不可用");
+}
+function meter(name, value, limit, unit = "") {
+	if (value === void 0) return row(label(name), space(), label("—"));
+	const fraction = limit ? value / limit : 0;
+	return column(6, row(text(name), space(), text(count(value) + (limit ? " / " + count(limit) : "") + unit, 12, ink, 500)), !!limit && track(fraction, tone(fraction)));
+}
+function billingMessage() {
+	if (!usingToken()) return t("OAuth cannot read billing data. To see charges, use an API token with Billing Read.", "OAuth 不支持读取账单。查看用量费需配置含 Billing Read 权限的 API 令牌。");
+	switch (store.billing?.status) {
+		case "denied": return t("Billing access denied. Check Billing Read and account access.", "无法读取账单，请检查令牌的 Billing Read 权限和账户范围。");
+		case "empty": return t("Cloudflare has not reported usage charges for this period.", "Cloudflare 尚未返回本期用量费。");
+		case "unavailable": return t("Usage charges unavailable. Check your Cloudflare bill.", "用量费暂不可用，请在 Cloudflare 核对账单。");
+		default: return t("Loading usage charges…", "正在读取用量费…");
+	}
+}
+function usagePage() {
+	const u = store.usage, paid = store.config.plan === "paid", free = store.config.plan === "free";
+	const limits = allowances[store.config.plan];
+	const bill = store.billing?.bill;
+	return column(14, button("plan", t("Workers plan", "Workers 套餐"), () => navigate("settings"), row(text(paid ? t("Workers Paid", "Workers 付费版") : free ? t("Workers Free", "Workers 免费版") : t("Set Workers plan", "设置 Workers 套餐"), 13, accent, 550), space(), u && label((paid ? calendar(u.from, true) + " – " + calendar(u.to - 1, true) : calendar(u.from, true)) + " UTC"), icon("ri:arrow-right-s-line")), { fillWidth: true }), bill && column(6, row(label(t("Account usage charges", "账户用量费")), space(), label(calendar(bill.from, true) + " – " + calendar(bill.through - 1, true) + " UTC")), text(bill.amount, 32, ink, 550), ...bill.products.map((item) => row(label(item.name), space(), text(item.amount, 13, ink, 500, { shrink: 0 }))), note(t("Cloudflare Billable Usage · Excludes subscriptions and taxes.", "来自 Cloudflare 计费用量，不含固定订阅费和税费。")), divider()), !bill && note(billingMessage()), (!usingToken() || store.billing?.status === "denied") && command("billing-token", usingToken() ? t("Edit API token", "修改 API 令牌") : t("Set up API token", "设置 API 令牌"), () => openSettings()), command("billing", t("View Cloudflare billing ↗", "查看 Cloudflare 账单 ↗"), () => $metrix.openURL("https://dash.cloudflare.com/" + encodeURIComponent(store.id) + "/billing")), u && label(t("Compute usage · Cloudflare Analytics", "计算用量 · Cloudflare 分析")), u && note(t("Analytics may be sampled. Limits reflect the selected plan. DO calls exclude WebSocket messages.", "分析数据可能经过采样。额度按所选套餐展示，DO 调用不含 WebSocket 消息。")), u && meter(t("Workers fetches", "Workers 请求"), u.workerRequests, limits.workerRequests), u && meter("Workers CPU", u.cpuMs, limits.cpuMs, " ms"), u && meter(t("DO · HTTP, RPC, alarms", "DO · HTTP、RPC、闹钟"), u.objectRequests, limits.objectRequests), free && u && label(t("Next reset · ", "下次重置 · ") + localTime(u.to) + " " + offset(u.to)), divider(), label(t("Deployment limits", "部署配额")), meter("Workers", store.dir.workers, limits.deployments), meter(t("DO classes", "DO 类"), store.dir.classes, limits.deployments), u && rank("Workers", u.topWorkers, "worker"), u && rank("Durable Objects", u.topObjects, "object"), (free || paid) && column(9, divider(), label(t("Additional DO allowances · usage unavailable", "其他 DO 额度 · 暂无用量")), row(text(t("Duration", "时长")), space(), label(paid ? t("400K GB·s / month", "40 万 GB·s / 月") : t("13K GB·s / day", "1.3 万 GB·s / 日"))), row(text(t("SQLite reads / writes", "SQLite 读取 / 写入")), space(), label(paid ? t("25B / 50M monthly", "250 亿 / 5000 万行每月") : t("5M / 100K daily", "500 万 / 10 万行每日"))), row(text(t("SQLite storage", "SQLite 存储")), space(), label(paid ? t("5 GB-month", "5 GB·月") : "5 GB"))));
+}
+// src/traffic-view.ts
+function banner() {
+	const alert = store.alerts.find((a) => a.state === "active");
+	const caption = alert ? t("Active alert", "告警中") + " · " + alert.title : summary();
+	return button("summary", caption, () => navigate(alert ? "alerts" : !store.billing?.bill && store.config.plan === "unknown" ? "settings" : "usage"), row(text(caption, 12, accent, 550, { tooltipTruncated: true }), space(), icon("ri:arrow-right-s-line", accent, 14)), {
+		fillWidth: true,
+		height: 34,
+		background: accent + "13",
+		padding: [0, 10]
+	});
+}
+function emptyMessage(hasReport) {
+	if (store.busy) return t("Loading…", "加载中…");
+	if (store.problem) return store.problem;
+	if (hasReport) return t("No data for this metric in the selected period.", "所选时段内暂无此指标的数据。");
+	if (store.page === "web") return t("No Web Analytics site found in the past week.", "近一周没有 Web Analytics 站点数据。");
+	if (store.page === "zone" && store.dir.zonesUnavailable) return t("Cannot list zones. Check Zone Read and refresh.", "无法获取区域列表，请检查区域读取权限并刷新。");
+	return t("No data for this period.", "所选时段暂无数据。");
+}
+function analysis() {
+	const p = store.page, web = p === "web", zone = p === "zone", d = report(p);
+	const items = web ? store.sites : store.dir.zones;
+	const choices = web ? [{
+		id: "primary",
+		name: t("Visits", "访问次数")
+	}, {
+		id: "hits",
+		name: t("Page views", "浏览量")
+	}] : [
+		{
+			id: "primary",
+			name: t("Requests", "请求量")
+		},
+		{
+			id: "transfer",
+			name: t("Transfer", "传输量")
+		},
+		{
+			id: "errors",
+			name: t("5xx errors", "5xx 错误")
+		},
+		{
+			id: "clientErrors",
+			name: t("4xx errors", "4xx 错误")
+		}
+	];
+	const metric = store.metric;
+	const title = choices.find((item) => item.id === metric)?.name ?? "";
+	const series = d?.[metric];
+	const delta = metric === "primary" && d?.previous && series ? (series.total / d.previous - 1) * 100 : void 0;
+	const range = n("Row", {
+		gap: 2,
+		alignItems: "center"
+	}, ...[
+		1,
+		7,
+		30
+	].map((v) => button("range-" + v, period(v), () => setPeriod(v), text(period(v), 12, store.period === v ? accent : muted, 500), {
+		background: store.period === v ? hover : "#00000000",
+		width: v === 1 ? 56 : 42,
+		height: 26
+	})));
+	return column(13, p === "account" && banner(), (zone || web) && items.length > 0 ? select("resource", items, web ? store.config.site : store.config.zone, (id) => navigate(p, id)) : null, row(select("metric", choices, metric, (id) => {
+		store.metric = id;
+		paint();
+	}), space(), range), !d || !series ? column(12, text("—", 34), n("Box", {
+		height: 88,
+		background: hover,
+		radius: 6
+	}), note(emptyMessage(!!d))) : column(10, row(text(metric === "transfer" ? bytes(series.total) : count(series.total), 34, ink, 550, { letterSpacing: -1 }), delta !== void 0 && text((delta > 0 ? "+" : "") + delta.toFixed(1) + "%", 13, muted), space(), web && d.vitals && d.vitals.cls != null && Number.isFinite(+d.vitals.cls) && label("CLS p75  " + Number(d.vitals.cls).toFixed(3))), chart(d, 82, series.points, title, metric === "transfer"), row(label(pointTime(d, 0)), space(), label(pointTime(d, d.times.length - 1))), n("Grid", {
+		columns: 3,
+		gap: 10
+	}, ...metrics(d, web).map(([k, v]) => column(4, label(k), text(v, 16, ink, 550))))), d && rank(web ? t("Top pages", "热门页面") : zone ? t("Hostnames", "主机名") : t("Zones", "区域"), metric === "errors" && !zone ? d.other : d.ranks, web ? "web" : zone ? "host" : "zone"), d && (zone || web) && rank(web ? t("Referrers", "引荐来源") : t("Status codes", "状态码"), d.other, web ? "web" : "status"));
+}
+// src/preferences.ts
+var names = () => [
+	t("Account", "账户"),
+	t("Zones", "区域"),
+	"Web",
+	t("Usage & cost", "用量与成本")
+];
+function settings() {
+	const c = store.config;
+	return column(14, text(t("Account settings", "账户设置"), 19, ink, 550), column(6, label(t("Default tab", "默认标签页")), select("default-tab", tabs.map((id, i) => ({
+		id,
+		name: names()[i]
+	})), c.defaultTab, (v) => configure({ defaultTab: v }))), column(6, label(t("Workers plan", "Workers 套餐")), select("plan", [
+		{
+			id: "unknown",
+			name: t("Usage only", "仅查看用量")
+		},
+		{
+			id: "free",
+			name: t("Free", "免费版")
+		},
+		{
+			id: "paid",
+			name: t("Paid · Standard", "付费版 · 标准计费")
+		}
+	], c.plan, (v) => configure({ plan: v }))), c.plan === "paid" && column(6, label(t("Billing day of month (UTC)", "账期起始日（UTC）")), select("anchor", Array.from({ length: 31 }, (_, i) => ({
+		id: String(i + 1),
+		name: t(String(i + 1), i + 1 + " 日")
+	})), String(c.anchor), (id) => configure({ anchor: Number(id) }))), divider(), label(t("Dedicated Plus Inbox", "专用 Plus 收件箱")), store.boxes.length > 0 && select("inbox", [{
+		id: "",
+		name: t("Off", "关闭")
+	}, ...store.boxes], c.box, (box) => configure({ box })), note(t("In Cloudflare Alerts, add the Inbox webhook with CF-Webhook-Auth. Send budget alerts to its email address.", "在 Cloudflare 告警中添加收件箱 Webhook，认证头选 CF-Webhook-Auth。预算告警可发往同一收件箱的邮箱。")), command("bind-inbox", t("Bind inboxes", "绑定收件箱"), () => openSettings("inbox")), command("preferences", t("Menu bar and notifications", "菜单栏与通知"), () => openSettings()), divider(), usingToken() ? command("manage-token", t("Manage API token", "管理 API 令牌"), () => openSettings()) : store.expanded === "signout" ? column(8, note(t("Disconnect, remove local credentials and clear account preferences?", "退出并清除本机凭据和这些账户的偏好？")), row(command("cancel-signout", t("Cancel", "取消"), () => {
+		store.expanded = "";
+		paint();
+	}, "cancel"), command("confirm-signout", t("Sign out", "退出登录"), () => void logout(), "confirm", store.busy))) : command("signout", t("Sign out", "退出登录"), () => {
+		store.expanded = "signout";
+		paint();
+	}, "danger"));
+}
+function alerts() {
+	return column(10, row(text(t("Recent alerts", "最近告警"), 18, ink, 550), space(), action("bind", t("Settings", "设置"), "settings-3-line", () => navigate("settings"))), store.boxes.find((b) => b.id === store.config.box)?.paused && note(t("Inbox paused", "收件箱已暂停")), store.inboxError && note(t("Inbox unavailable", "收件箱不可用")), !store.alerts.length && note(t("No recent alerts", "暂无告警")), ...store.alerts.map((a, i) => column(6, button("alert-" + i, a.title || t("Test", "测试"), () => readAlert(a), column(5, row(text(a.kind === "mail" ? t("Mail", "邮件") : a.kind === "info" ? t("Unassigned", "未归属") : a.kind === "test" ? t("Test", "测试") : a.state === "active" ? t("Active", "未恢复") : a.state === "resolved" ? t("Resolved", "已恢复") : t("Alert", "告警"), 12, a.read ? muted : accent), space(), label(localTime(a.ts * 1e3) + " " + offset(a.ts * 1e3))), text(a.kind === "test" ? t("Webhook received", "Webhook 测试成功") : a.title, 13, ink, a.read ? 400 : 550)), {
+		height: 52,
+		fillWidth: true
+	}), store.expanded === a.key && !!a.detail && note(a.detail), store.expanded === a.key && !!a.zone && store.dir.zones.some((z) => z.id === a.zone) && command("view-zone", t("View zone", "查看区域"), () => navigate("zone", a.zone)), store.expanded === a.key && a.kind === "mail" && command("view-usage", t("View usage", "查看用量"), () => navigate("usage")))));
+}
+// src/panel.ts
+function panel() {
+	const ready = store.phase === "ready", setup = store.phase === "setup", invalidToken = usingToken() && store.phase === "expired";
+	const heading = row(icon(mark, accent, 22), text("Cloudflare", 15, ink, 600), space(), ready && store.accounts.length > 1 ? select("account", store.accounts, store.id, (id) => void selectAccount(id)) : ready && label(store.accounts.find((a) => a.id === store.id)?.name || ""), ready && store.boxes.some((b) => b.id === store.config.box) && action("alerts", t("Alerts", "告警"), "notification-3-line", () => navigate("alerts"), store.alerts.some((a) => !a.read)), ready && action("refresh", t("Refresh", "刷新"), "refresh-line", () => void refresh(true)), action("settings", t("Settings", "设置"), "settings-3-line", () => ready ? navigate(store.page === "settings" ? store.config.defaultTab : "settings") : openSettings()));
+	const stamp = store.page === "usage" ? store.usage?.at ?? store.billing?.at : report(store.page)?.at;
+	const body = ready ? [
+		n("Row", {
+			gap: 3,
+			background: hover,
+			padding: 3,
+			radius: 8,
+			shrink: 0
+		}, ...names().map((name, i) => button("tab-" + tabs[i], name, () => navigate(tabs[i]), text(name, 12, store.page === tabs[i] ? ink : muted, 550), {
+			background: store.page === tabs[i] ? bg : "#00000000",
+			grow: i === 3 ? 1.5 : 1
+		}))),
+		n("Scroll", {
+			key: store.page,
+			fillWidth: true,
+			grow: 1,
+			minHeight: 0
+		}, store.page === "settings" ? settings() : store.page === "alerts" ? alerts() : store.page === "usage" ? usagePage() : analysis()),
+		stamp || store.problem || store.busy ? row(label(store.busy ? t("Refreshing…", "刷新中…") : store.problem || (store.page === "usage" ? t("Last updated", "更新于") : t("Sampled data", "采样数据"))), space(), stamp ? label(localTime(stamp) + " " + offset(stamp)) : null) : null
+	] : [
+		space(),
+		text(t("Cloudflare Analytics", "Cloudflare 分析"), 21, ink, 550),
+		note(store.problem || (setup ? t("Enter an API token for analytics and billing, or an OAuth Client ID for analytics only.", "填写 API 令牌可查看分析和账单，使用 OAuth 客户端 ID 可查看分析。") : invalidToken ? t("API token rejected. Replace it or clear it to use OAuth.", "API 令牌无效，请更换令牌或清空后使用 OAuth。") : store.phase === "expired" ? t("Authorization expired or cancelled.", "授权已过期或取消。") : t("Read traffic, performance and usage for your account.", "查看账户流量、网站性能和计算用量。"))),
+		space(),
+		command("connect", store.busy ? t("Connecting…", "连接中…") : setup ? t("Set up connection", "配置连接") : invalidToken ? t("Edit API token", "修改 API 令牌") : store.phase === "error" || usingToken() ? t("Retry", "重试") : t("Sign in with Cloudflare", "使用 Cloudflare 登录"), () => setup || invalidToken ? openSettings() : void connect(store.phase !== "error"), "primary", store.busy)
+	];
+	return n("Themed", {
+		theme: media?.matches ? "vantablack" : "white",
+		preferredWidth: 400,
+		preferredHeight: ready ? 584 : 230,
+		fill: true,
+		fontSize: 13,
+		background: bg,
+		textColor: ink,
+		shortcuts: ready ? {
+			"CmdOrCtrl+R": () => void refresh(true),
+			Escape: () => navigate(store.config.defaultTab),
+			...Object.fromEntries(tabs.map((page, i) => ["CmdOrCtrl+" + (i + 1), () => navigate(page)]))
+		} : {}
+	}, n("Column", {
+		safeArea: true,
+		fill: true,
+		minHeight: 0,
+		padding: [
+			11,
+			16,
+			12,
+			16
+		],
+		gap: 12
+	}, heading, ...body));
+}
+// src/view.ts
+function trayMetric() {
+	const empty = {
+		title: "",
+		prefix: "",
+		value: "CF"
+	};
+	const number = (n) => n !== void 0 && Number.isFinite(n) ? {
+		title: count(n),
+		prefix: "",
+		value: notchNumber(BigInt(Math.round(n)))
+	} : empty;
+	if (store.phase !== "ready") return empty;
+	const u = store.usage;
+	switch (store.inputs.tray) {
+		case "icon": return empty;
+		case "workers": return number(u?.workerRequests);
+		case "visits": return number(report("web")?.primary?.total);
+		case "traffic": return number(report("account")?.hits?.total);
+	}
+	const amount = store.billing?.bill?.amount;
+	if (amount) return {
+		title: amount,
+		prefix: "$",
+		value: notchMoney(amount)
+	};
+	return number(report("account")?.hits?.total);
+}
+function widget(size) {
+	const square = size === ($metrix.platform === "windows" ? "medium" : "small"), large = size === "large";
+	const wt = (value, fontSize = 12, color = "primary", fontWeight = 500) => n("Text", {
+		text: value,
+		fontSize,
+		color,
+		fontWeight,
+		maxLines: 1
+	});
+	const d = report("account");
+	const heading = n("Row", {
+		gap: 5,
+		alignItems: "center"
+	}, wt("Cloudflare", 13, accent, 600), space(), wt(period(), 11, "secondary"));
+	if (!d) return n("Column", { gap: 6 }, heading, space(), wt(store.billing?.bill ? summary() : store.phase === "ready" ? t("No data", "暂无数据") : t("Connect account", "连接账户")), space());
+	const trend = d.hits && n("Chart", {
+		type: "area",
+		height: square ? 30 : large ? 66 : 42,
+		strokeWidth: 1.6,
+		series: [{
+			color: accent,
+			points: d.hits.points
+		}]
+	});
+	const primary = n("Column", { gap: 2 }, wt(t("Requests", "请求量"), 11, "secondary"), wt(count(d.hits?.total), square ? 23 : 26, "primary", 600));
+	return n("Column", { gap: large ? 12 : 5 }, heading, square ? primary : n("Row", {
+		gap: 10,
+		alignItems: "center"
+	}, primary, trend), square && trend, store.billing?.bill || large && store.usage && store.config.plan !== "unknown" ? wt(summary(), 11, "secondary") : !d.hits ? wt(t("No data", "暂无数据"), 11, "secondary") : !large && wt(bytes(d.transfer?.total), 11, "secondary"), large && n("Grid", {
+		columns: 3,
+		gap: 6
+	}, ...metrics(d, false).map(([k, v]) => n("Column", { gap: 4 }, wt(k, 11, "secondary"), wt(v, 14)))), large && n("Divider"), ...large ? (d.ranks ?? []).slice(0, 3).map((r) => n("Row", { gap: 4 }, wt(store.dir.zones.find((z) => z.id === r.label)?.name ?? String(r.label).slice(0, 8)), space(), wt(count(counter(r.hits))))) : []);
+}
+function view() {
+	theme();
+	const data = report("account");
+	const metric = trayMetric();
+	const hot = store.activity > Date.now();
+	const { prefix, value } = hot ? {
+		prefix: "",
+		value: "!"
+	} : metric;
+	const wide = value.length >= 5 || /[万亿]/.test(value);
+	const size = value.length === 5 && /[万亿]/.test(value) ? 9 : wide ? 10 : 12;
+	const cloud = icon(mark, "#ff974e", 16);
+	return {
+		panel: panel(),
+		tray: {
+			icon: mark,
+			title: metric.title
+		},
+		widget: {
+			small: widget("small"),
+			medium: widget("medium"),
+			large: widget("large")
+		},
+		notch: $metrix.platform === "linux" ? void 0 : {
+			minimal: cloud,
+			compact: {
+				leading: prefix ? n("Row", {
+					gap: 3,
+					alignItems: "center"
+				}, cloud, text(prefix, 11, "#ffffff", 550)) : cloud,
+				trailing: text(value, size, hot ? "#ff974e" : "#ffffff", 550)
+			},
+			expanded: n("Column", {
+				padding: 14,
+				fillWidth: true,
+				gap: 10
+			}, row(cloud, text("Cloudflare", 14, "#ffffff", 600), space(), text(period(), 12, "#b5b5bd")), hot && text(t("New service alert", "新服务告警"), 13, "#ff974e"), data?.hits ? row(text(count(data.hits.total) + " " + t("requests", "次请求"), 17, "#ffffff"), space(), text(bytes(data.transfer?.total), 14, "#dddde0")) : text(t("Open Cloudflare", "打开 Cloudflare"), 13, "#dddde0"), data && chart(data, 62), (store.billing?.bill || store.usage && store.usage.plan !== "unknown") && text(summary(), 12, "#ff974e")),
+			...hot ? { activity: {
+				id: String(store.activity),
+				expiresAt: store.activity
+			} } : {}
+		}
+	};
+}
+// src/index.ts
+function render(env = {}) {
+	init(env.inputs);
+	return view();
+}
+async function scheduled(env) {
+	init(env.inputs);
+	if (store.phase === "pending") await connect();
+	else if (store.phase === "ready") await refresh(env.reason === "manual");
+}
+async function event(name, p) {
+	if (name === "lifecycle") {
+		if (p?.type === "start" || p?.type === "expand") await syncLanguage();
+		if (store.phase === "ready") {
+			if (p?.type === "expand") refresh();
+			if (p?.type === "collapse") {
+				returnHome();
+				$metrix.invalidate();
+			}
+		}
+	}
+	if (name === "inboxchange") syncInbox();
+	if (name === "system" && p?.type === "notification.click" && p.tag?.startsWith("cloudflare-")) {
+		navigate(p.tag === "cloudflare-quota" ? "usage" : "alerts");
+		await $metrix.panel.open();
+	}
+}
+var src_default = {
+	render,
+	scheduled,
+	event
+};
+export { src_default as default, event, render, scheduled };
+
+]]></script>
+</bar>
