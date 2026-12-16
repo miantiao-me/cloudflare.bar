@@ -8,7 +8,24 @@ export function n(type: string, props: Record<string, unknown> = {}, ...children
 }
 export const media =
   typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
-media?.addEventListener("change", paint);
+const motionMedia =
+  typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : undefined;
+let mediaBound = false;
+export function bindMedia() {
+  if (mediaBound) return;
+  mediaBound = true;
+  media?.addEventListener("change", paint);
+  if (motionMedia && motionMedia !== media) motionMedia.addEventListener("change", paint);
+}
+export function unbindMedia() {
+  if (!mediaBound) return;
+  mediaBound = false;
+  media?.removeEventListener?.("change", paint);
+  if (motionMedia && motionMedia !== media) motionMedia.removeEventListener?.("change", paint);
+}
+bindMedia();
+export const prefersReducedMotion = () =>
+  Boolean(motionMedia && motionMedia !== media && motionMedia.matches);
 export let accent = "",
   muted = "",
   bg = "",
@@ -47,30 +64,82 @@ export const divider = () => n("Box", { background: line, height: 1, fillWidth: 
 export const icon = (name: string, color = muted, size = 16) =>
   n("Icon", { name, fontSize: size, width: size, height: size, textColor: color, shrink: 0 });
 export const mark = "simple-icons:cloudflare";
-export function button(key: string, title: string, click: () => void, content: Node, props = {}) {
+export function button(
+  key: string,
+  title: string,
+  click: () => void,
+  content: Node,
+  props: Record<string, unknown> = {},
+) {
+  const disabled = Boolean(props.disabled);
+  const rest = { ...props };
+  if (disabled) {
+    delete rest.hover;
+    delete rest.pressed;
+  }
   return n(
     "ButtonBase",
     {
       key,
       label: title,
-      onClick: click,
       center: true,
       height: 30,
       radius: 6,
-      cursor: "pointer",
+      cursor: disabled ? "default" : "pointer",
       focusRingColor: accent,
-      hover: { background: hover },
-      pressed: { background: line },
-      ...props,
+      ...(disabled
+        ? { disabled: true, disabledStyle: { opacity: 0.45 } }
+        : {
+            onClick: click,
+            hover: { background: hover },
+            pressed: { background: line },
+          }),
+      ...rest,
     },
     content,
   );
 }
-export const action = (key: string, title: string, name: string, fn: () => void, active = false) =>
-  button(key, title, fn, icon("ri:" + name, active ? accent : muted), {
-    width: 30,
-    tooltip: title,
-  });
+export const action = (
+  key: string,
+  title: string,
+  name: string,
+  fn: () => void,
+  active = false,
+  options: { disabled?: boolean; spin?: boolean } = {},
+) => {
+  const spin = Boolean(options.spin) && !prefersReducedMotion();
+  return button(
+    key,
+    title,
+    fn,
+    n("Icon", {
+      name: "ri:" + name,
+      fontSize: 16,
+      width: 16,
+      height: 16,
+      textColor: active ? accent : muted,
+      shrink: 0,
+      ...(spin
+        ? {
+            keyframes: {
+              duration: 900,
+              repeat: -1,
+              ease: "linear",
+              frames: [
+                { at: 0, rotate: 0 },
+                { at: 1, rotate: 360 },
+              ],
+            },
+          }
+        : {}),
+    }),
+    {
+      width: 30,
+      tooltip: title,
+      ...(options.disabled ? { disabled: true } : {}),
+    },
+  );
+};
 export function command(
   key: string,
   title: string,

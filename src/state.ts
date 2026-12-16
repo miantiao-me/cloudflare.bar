@@ -1,8 +1,6 @@
-import { allowances, usage, quotaLevel, type Plan, type Usage } from "./usage.ts";
-import { billing, type Billing } from "./billing.ts";
-import { t } from "./format.ts";
-import { Auth, LoginRequired, saved } from "./auth.ts";
 import { Api, ApiError, type Resource } from "./api.ts";
+import { Auth, LoginRequired, abortAllRequests, saved } from "./auth.ts";
+import { billing, type Billing } from "./billing.ts";
 import {
   analytics,
   sites,
@@ -16,7 +14,9 @@ import {
   type Page,
   type Directory,
 } from "./data.ts";
-import { messages, readPref, save, type Alert } from "./inbox.ts";
+import { t } from "./format.ts";
+import { messages, readPref, removePref, save, type Alert } from "./inbox.ts";
+import { allowances, usage, quotaLevel, type Plan, type Usage } from "./usage.ts";
 type Config = {
   defaultTab: Tab;
   plan: Plan;
@@ -105,6 +105,12 @@ function clear() {
   s.page = defaults.defaultTab;
   s.problem = "";
 }
+export function dispose() {
+  generation++;
+  inboxRun++;
+  s.refresh = "idle";
+  abortAllRequests();
+}
 export function usingToken() {
   return api.auth.usesToken;
 }
@@ -171,9 +177,9 @@ export async function logout() {
     const prefix = "cloudflare:" + id;
     const box = readPref(prefix, defaults).box;
     for (const suffix of ["", ":inbox:" + box, ":level:free", ":level:paid"])
-      localStorage.removeItem(prefix + suffix);
+      removePref(prefix + suffix);
   }
-  localStorage.removeItem("active");
+  removePref("active");
   clear();
   s.accounts = [];
   s.phase = "logout";
@@ -200,7 +206,7 @@ export async function selectAccount(id: string) {
 }
 export function configure(patch: Partial<Config>) {
   if (patch.box !== undefined && patch.box !== s.config.box) {
-    localStorage.removeItem(inboxKey());
+    removePref(inboxKey());
     s.alerts = [];
     s.expanded = "";
     cursor = -1;
@@ -258,7 +264,7 @@ export async function syncInbox() {
       s.alerts = [];
       s.expanded = "";
       cursor = -1;
-      localStorage.removeItem(inboxKey());
+      removePref(inboxKey());
       return;
     }
     const next = await messages(s.id, box.id, s.alerts, cursor);

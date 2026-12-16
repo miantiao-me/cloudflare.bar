@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { parseEnv } from "node:util";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 import { defineConfig, type Plugin } from "vite-plus";
 
 const manifestPath = fileURLToPath(new URL("./build/cloudflare.bar.xml", import.meta.url));
@@ -39,6 +39,22 @@ function barArtifact(): Plugin {
 export default defineConfig({
   plugins: [barArtifact()],
   build: { target: "es2022", minify: false, lib: { entry: "src/index.ts", formats: ["es"] } },
-  fmt: { ignorePatterns: ["dist/**", "AGENTS.md", "LICENSE", "THIRD_PARTY_NOTICES.txt"] },
-  lint: { options: { typeAware: true, typeCheck: true }, ignorePatterns: ["dist/**"] },
+  test: { restoreMocks: true },
+  fmt: {
+    sortImports: { newlinesBetween: false },
+    sortTailwindcss: {},
+    ignorePatterns: ["dist/**", "AGENTS.md", "LICENSE"],
+  },
+  lint: {
+    plugins: ["unicorn", "typescript", "oxc", "react", "promise", "import", "jsx-a11y", "vitest"],
+    categories: { correctness: "error" },
+    rules: { "import/no-cycle": "error", "typescript/return-await": "error" },
+    options: {
+      typeAware: true,
+      typeCheck: true,
+      denyWarnings: true,
+      reportUnusedDisableDirectives: "error",
+    },
+    ignorePatterns: ["dist/**"],
+  },
 });

@@ -15,6 +15,36 @@ export function saved(id: string): Session | undefined {
     if (id && v?.id === id && v.refresh) return v;
   } catch {}
 }
+export const FETCH_TIMEOUT_MS = 15_000;
+const inflight = new Set<AbortController>();
+export function abortAllRequests() {
+  for (const controller of inflight) controller.abort();
+  inflight.clear();
+}
+export async function withTimeout<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<T> {
+  const controller = new AbortController();
+  inflight.add(controller);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  });
+  const task = run(controller.signal);
+  // Prevent an unhandled rejection when timeout or lifecycle stop settles first.
+  void task.catch(() => {});
+  try {
+    return await Promise.race([task, aborted]);
+  } finally {
+    clearTimeout(timer);
+    inflight.delete(controller);
+  }
+}
+export function isRedirect(res: Response) {
+  return res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400);
+}
 export class LoginRequired extends Error {}
 export class Auth {
   private token = "";
@@ -56,16 +86,21 @@ export class Auth {
     });
   }
   private async exchange(params: Record<string, string>) {
-    const res = await fetch(dash + "/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: this.id, ...params }).toString(),
+    const t = await withTimeout(async (signal) => {
+      const res = await fetch(dash + "/token", {
+        method: "POST",
+        redirect: "manual",
+        signal,
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: this.id, ...params }).toString(),
+      });
+      if (isRedirect(res)) throw new Error("redirect");
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 401) throw new LoginRequired();
+        throw new Error("token");
+      }
+      return (await res.json()) as Token;
     });
-    if (!res.ok) {
-      if (res.status === 400 || res.status === 401) throw new LoginRequired();
-      throw new Error("token");
-    }
-    const t = (await res.json()) as Token;
     const refresh = t.refresh_token || params.refresh_token;
     if (!refresh || !t.access_token || this.closed) throw new LoginRequired();
     if (refresh !== params.refresh_token)
@@ -94,15 +129,20 @@ export class Auth {
     this.token = "";
     await $metrix.deleteSecret("session");
     if (!refresh) return true;
-    const res = await fetch(dash + "/revoke", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: this.id,
-        token: refresh,
-        token_type_hint: "refresh_token",
-      }).toString(),
+    return withTimeout(async (signal) => {
+      const res = await fetch(dash + "/revoke", {
+        method: "POST",
+        redirect: "manual",
+        signal,
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: this.id,
+          token: refresh,
+          token_type_hint: "refresh_token",
+        }).toString(),
+      });
+      if (isRedirect(res)) return false;
+      return res.ok;
     });
-    return res.ok;
   }
 }

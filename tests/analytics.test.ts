@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vite-plus/test";
-import { mockHost } from "./host.ts";
-import { usage } from "../src/usage.ts";
-import { Auth } from "../src/auth.ts";
-import { event } from "../src/index.ts";
 import { Api, ApiError } from "../src/api.ts";
-import { notchNumber, count, localTime, offset, calendar, bytes } from "../src/format.ts";
+import { Auth } from "../src/auth.ts";
 import { periodEnd, bucketTime, aggregate, analytics, day } from "../src/data.ts";
+import { notchNumber, count, localTime, offset, calendar, bytes } from "../src/format.ts";
+import { event } from "../src/index.ts";
+import { usage } from "../src/usage.ts";
+import { mockHost } from "./host.ts";
 
 test("daily and hourly buckets preserve gaps, previous totals and legitimate zeroes", () => {
   const end = new Date(2026, 1, 1).getTime();
@@ -70,7 +70,7 @@ test("scopes are mutually exclusive, RUM site is parameterized, 30 days never re
 test("429 respects retry-after and missing counters stay unavailable", async () => {
   mockHost();
   const api = new Api(new Auth("client"));
-  const fetcher = vi.fn(async (url: string) =>
+  const fetcher = vi.fn<(url: string) => Promise<Response>>(async (url: string) =>
     url.endsWith("token")
       ? Response.json({ access_token: "ok", expires_in: 3600 })
       : new Response("", { status: 429, headers: { "Retry-After": "60" } }),

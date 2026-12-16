@@ -1,5 +1,15 @@
+import { bindMedia, unbindMedia } from "./controls.ts";
 import { syncLanguage } from "./format.ts";
-import { connect, init, navigate, returnHome, refresh, syncInbox, store } from "./state.ts";
+import {
+  connect,
+  dispose,
+  init,
+  navigate,
+  refresh,
+  returnHome,
+  store,
+  syncInbox,
+} from "./state.ts";
 import { view } from "./view.ts";
 type Env = { inputs?: typeof store.inputs; reason?: string };
 export function render(env: Env = {}) {
@@ -13,6 +23,12 @@ export async function scheduled(env: Env) {
 }
 export async function event(name: string, p?: { type?: string; tag?: string }) {
   if (name === "lifecycle") {
+    if (p?.type === "start") bindMedia();
+    if (p?.type === "stop") {
+      unbindMedia();
+      dispose();
+      return;
+    }
     if (p?.type === "start" || p?.type === "expand") await syncLanguage();
     if (store.phase === "ready") {
       if (p?.type === "expand") void refresh();

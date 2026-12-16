@@ -1,7 +1,8 @@
 {
   "name": "cloudflare-bar",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
+  "description": "Track Cloudflare traffic, Web Analytics, compute usage and alerts in Metrix.Bar.",
   "homepage": "https://github.com/miantiao-me/cloudflare.bar",
   "license": "Apache-2.0",
   "type": "module",

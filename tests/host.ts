@@ -12,10 +12,14 @@ export function mockHost() {
   const host = {
     platform: "darwin",
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    panel: { open: vi.fn(async () => {}) },
+    panel: { open: vi.fn<() => Promise<void>>(async () => {}) },
     system: async () => "zh-Hans",
     caniuse: async () => true,
-    auth: { authorize: vi.fn(async (_o: { url: string }) => ({ code: "test-code" })) },
+    auth: {
+      authorize: vi.fn<(o: { url: string }) => Promise<{ code: string }>>(async () => ({
+        code: "test-code",
+      })),
+    },
     secret: (name = "session") => (name === "session" ? current : ""),
     setSecret: async (_: string, v: string) => {
       current = v;
@@ -23,7 +27,7 @@ export function mockHost() {
     deleteSecret: async () => {
       current = "";
     },
-    invalidate: vi.fn(),
+    invalidate: vi.fn<() => void>(),
     inbox: { boxes: async () => [{ id: "box", name: "Test" }], list: async () => [] },
   };
   vi.stubGlobal("crypto", webcrypto);

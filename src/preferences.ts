@@ -1,16 +1,3 @@
-import { localTime, offset, t } from "./format.ts";
-import { tabs, type Tab } from "./data.ts";
-import { type Plan } from "./usage.ts";
-import {
-  store as s,
-  navigate,
-  readAlert,
-  openSettings,
-  usingToken,
-  logout,
-  configure,
-  paint,
-} from "./state.ts";
 import {
   accent,
   muted,
@@ -27,6 +14,19 @@ import {
   command,
   select,
 } from "./controls.ts";
+import { tabs, type Tab } from "./data.ts";
+import { localTime, offset, t } from "./format.ts";
+import {
+  store as s,
+  navigate,
+  readAlert,
+  openSettings,
+  usingToken,
+  logout,
+  configure,
+  paint,
+} from "./state.ts";
+import { type Plan } from "./usage.ts";
 
 export const names = () => [
   t("Account", "账户"),

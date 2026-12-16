@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { mockHost } from "./host.ts";
 import { mergeAlerts, parseAlert, messages, type Alert } from "../src/inbox.ts";
+import { mockHost } from "./host.ts";
 
 const hook = (alert_event: string, ts: number) =>
   JSON.stringify({

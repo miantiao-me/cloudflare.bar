@@ -145,4 +145,4 @@
 
 ## 许可证
 
-[Apache-2.0](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.txt)
+[Apache-2.0](LICENSE)

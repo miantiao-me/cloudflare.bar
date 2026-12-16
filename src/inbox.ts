@@ -88,7 +88,14 @@ export function readPref<T>(key: string, fallback: T): T {
   }
 }
 export function save(key: string, value: unknown) {
-  localStorage.setItem(key, JSON.stringify(value));
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+export function removePref(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {}
 }
 export async function messages(account: string, box: string, prior: Alert[], cursor: number) {
   const list = [...prior];

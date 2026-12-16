@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { test, vi } from "vite-plus/test";
-import { mockHost } from "./host.ts";
 import { createHash } from "node:crypto";
-import { render, scheduled } from "../src/index.ts";
+import { test, vi } from "vite-plus/test";
+import { Api } from "../src/api.ts";
+import { Auth, FETCH_TIMEOUT_MS, LoginRequired } from "../src/auth.ts";
+import { event, render, scheduled } from "../src/index.ts";
 import { store } from "../src/state.ts";
-import { Auth, LoginRequired } from "../src/auth.ts";
+import { mockHost } from "./host.ts";
 
 test("PKCE, refresh token rotation, one refresh for concurrent requests and revocation", async () => {
   const { host } = mockHost();
@@ -87,4 +88,66 @@ test("token overrides OAuth, isolates failures and resumes the saved session whe
   assert.ok(!requests.some(([url]) => url.includes("billable")));
   assert.match(JSON.stringify(render({ inputs }).panel), /OAuth.*Billing Read/);
   render();
+});
+
+test("auth blocks 3xx redirects and fetch timeouts cover stalled responses and body reads", async () => {
+  mockHost();
+  const seenRedirects: RequestInit["redirect"][] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    seenRedirects.push(init.redirect);
+    return new Response(null, { status: 302, headers: { Location: "https://evil.example" } });
+  });
+  const auth = new Auth("client");
+  await assert.rejects(auth.access(), /redirect/);
+  assert.equal(seenRedirects[0], "manual");
+  assert.equal(await auth.logout(), false);
+  assert.equal(seenRedirects[1], "manual");
+
+  vi.useFakeTimers();
+  let aborted = false;
+  vi.stubGlobal(
+    "fetch",
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve) => {
+        init.signal?.addEventListener("abort", () => {
+          aborted = true;
+        });
+        resolve({
+          ok: true,
+          status: 200,
+          type: "basic",
+          headers: new Headers(),
+          json: () => new Promise(() => {}),
+        } as unknown as Response);
+      }),
+  );
+  const api = new Api(new Auth("", "tok"));
+  const bodyTimeout = api.list("/accounts");
+  const bodyTimeoutAssertion = assert.rejects(bodyTimeout, /aborted/);
+  await vi.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS + 10);
+  await bodyTimeoutAssertion;
+  assert.equal(aborted, true);
+
+  let stopAborted = false;
+  let fetchStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    fetchStarted = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        fetchStarted();
+        init.signal?.addEventListener("abort", () => {
+          stopAborted = true;
+          reject(new Error("aborted"));
+        });
+      }),
+  );
+  const inflight = api.list("/accounts");
+  const inflightAssertion = assert.rejects(inflight, /aborted/);
+  await started;
+  await event("lifecycle", { type: "stop" });
+  await inflightAssertion;
+  assert.equal(stopAborted, true);
 });

@@ -1,4 +1,5 @@
 import type { Api } from "./api.ts";
+import { withTimeout } from "./auth.ts";
 import { cycle } from "./usage.ts";
 
 type Charge = {
@@ -93,22 +94,28 @@ export async function billing(api: Api, id: string, anchor: number): Promise<Bil
   const at = Date.now();
   const base = "/accounts/" + id;
   try {
-    let response = await api.request(base + "/billable-usage");
-    const fallback = [401, 403, 404].includes(response.status);
-    const [from] = cycle(at, anchor);
-    if (fallback) {
-      response = await api.request(base + "/billable/usage", {
-        Metric: "cost",
-        TimePeriod: { From: new Date(from).toISOString(), To: new Date(at).toISOString() },
-      });
-    }
-    if (!response.ok)
-      return { at, status: [401, 403].includes(response.status) ? "denied" : "unavailable" };
-    const bill = parseBill(await response.text(), id, at);
-    if (!bill) return { at, status: "empty" };
-    // V2 filters consumption dates. Never label a partial query as the complete period.
-    if (fallback && bill.from < from) return { at, status: "unavailable" };
-    return { at, bill, status: "ok" };
+    return await withTimeout(async (signal) => {
+      let response = await api.request(base + "/billable-usage", undefined, signal);
+      const fallback = [401, 403, 404].includes(response.status);
+      const [from] = cycle(at, anchor);
+      if (fallback) {
+        response = await api.request(
+          base + "/billable/usage",
+          {
+            Metric: "cost",
+            TimePeriod: { From: new Date(from).toISOString(), To: new Date(at).toISOString() },
+          },
+          signal,
+        );
+      }
+      if (!response.ok)
+        return { at, status: [401, 403].includes(response.status) ? "denied" : "unavailable" };
+      const bill = parseBill(await response.text(), id, at);
+      if (!bill) return { at, status: "empty" };
+      // V2 filters consumption dates. Never label a partial query as the complete period.
+      if (fallback && bill.from < from) return { at, status: "unavailable" };
+      return { at, bill, status: "ok" };
+    });
   } catch {
     return { at, status: "unavailable" };
   }

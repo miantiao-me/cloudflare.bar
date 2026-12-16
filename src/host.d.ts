@@ -28,6 +28,7 @@ declare const $metrix: {
 declare function matchMedia(query: string): {
   matches: boolean;
   addEventListener(name: string, cb: () => void): void;
+  removeEventListener?(name: string, cb: () => void): void;
 };
 declare class Notification {
   constructor(title: string, opts: { body: string; tag: string });

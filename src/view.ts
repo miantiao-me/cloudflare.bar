@@ -1,10 +1,10 @@
 import { counter } from "./api.ts";
-import { bytes, count, notchMoney, notchNumber, t } from "./format.ts";
-import { store as s, report } from "./state.ts";
-import { n, theme, accent, text, space, row, icon, mark } from "./controls.ts";
 import { period, chart, metrics } from "./charts.ts";
-import { summary } from "./usage-view.ts";
+import { n, theme, accent, text, space, row, icon, mark } from "./controls.ts";
+import { bytes, clockTime, count, notchMoney, notchNumber, t } from "./format.ts";
 import { panel } from "./panel.ts";
+import { store as s, report } from "./state.ts";
+import { summary } from "./usage-view.ts";
 
 function trayMetric() {
   const empty = { title: "", prefix: "", value: "CF" };
@@ -35,12 +35,15 @@ function widget(size: "small" | "medium" | "large") {
   const wt = (value: string, fontSize = 12, color = "primary", fontWeight = 500) =>
     n("Text", { text: value, fontSize, color, fontWeight, maxLines: 1 });
   const d = report("account");
+  const stamp = d
+    ? (s.problem ? t("Stale", "未更新") : period()) + " · " + clockTime(d.at)
+    : period();
   const heading = n(
     "Row",
     { gap: 5, alignItems: "center" },
     wt("Cloudflare", 13, accent, 600),
     space(),
-    wt(period(), 11, "secondary"),
+    wt(stamp, 11, "secondary"),
   );
   if (!d)
     return n(
@@ -51,9 +54,10 @@ function widget(size: "small" | "medium" | "large") {
       wt(
         s.billing?.bill
           ? summary()
-          : s.phase === "ready"
-            ? t("No data", "暂无数据")
-            : t("Connect account", "连接账户"),
+          : s.phase === "expired"
+            ? t("Sign in again", "重新登录")
+            : s.problem ||
+              (s.phase === "ready" ? t("No data", "暂无数据") : t("Connect account", "连接账户")),
       ),
       space(),
     );
@@ -152,7 +156,7 @@ export function view() {
                     text(bytes(data.transfer?.total), 14, "#dddde0"),
                   )
                 : text(t("Open Cloudflare", "打开 Cloudflare"), 13, "#dddde0"),
-              data && chart(data, 62),
+              data && chart(data, 62, undefined, undefined, false, "#ff974e"),
               (s.billing?.bill || (s.usage && s.usage.plan !== "unknown")) &&
                 text(summary(), 12, "#ff974e"),
             ),

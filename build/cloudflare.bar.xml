@@ -1,9 +1,9 @@
 <bar protocol-version="0" min-app-version="0.5.0" id="cloudflare" title="Cloudflare"
-     version="0.1.0" homepage="https://github.com/miantiao-me/cloudflare.bar"
+     version="0.1.1" homepage="https://github.com/miantiao-me/cloudflare.bar"
      category="analytics" icon="simple-icons:cloudflare" license="Apache-2.0"
      description="Track Cloudflare traffic, Web Analytics, compute usage and alerts."
      refresh="5m" pause-on-battery="true" widget="true" notch="true"
-     material="solid" open-mode="flyout">
+     material="solid" open-mode="flyout" window-style="standard">
   <locale lang="zh-Hans" description="查看 Cloudflare 流量、网站体验、计算用量与告警。" />
   <permissions>
     <network origin="https://api.cloudflare.com" />
@@ -36,6 +36,13 @@
       <option value="all" label="All"><locale lang="zh-Hans" label="全部" /></option>
     </input>
   </inputs>
+  <docs>1. Add an API token with Account Settings Read and Account Analytics Read (plus Billing Read for usage charges), or enter an OAuth Client ID.
+2. Open Settings in the panel to pick each account's default tab and Workers plan.
+3. Optionally bind a dedicated Plus Inbox for Cloudflare webhook alerts and budget emails.
+    <locale lang="zh-Hans">1. 填写包含 Account Settings Read 与 Account Analytics Read 权限的 API 令牌（查看用量费还需 Billing Read），或填入 OAuth 客户端 ID。
+2. 在面板「设置」中为每个账户选择默认标签页与 Workers 套餐。
+3. 可选绑定专用 Plus 收件箱，用于接收 Cloudflare Webhook 告警与预算邮件。</locale>
+  </docs>
   <script apis="app shell crypto auth match-media localStorage notification"><![CDATA[
 __WORKER__
 ]]></script>

@@ -3,12 +3,14 @@ let zh = typeof navigator !== "undefined" && chinese(navigator.language);
 export const t = (en: string, cn: string) => (zh ? cn : en);
 
 export async function syncLanguage() {
-  if (!(await $metrix.caniuse("app.locale"))) return;
-  const locale = await $metrix.system("app.locale");
-  if (locale && chinese(locale) !== zh) {
-    zh = chinese(locale);
-    $metrix.invalidate();
-  }
+  try {
+    if (!(await $metrix.caniuse("app.locale"))) return;
+    const locale = await $metrix.system("app.locale");
+    if (locale && chinese(locale) !== zh) {
+      zh = chinese(locale);
+      $metrix.invalidate();
+    }
+  } catch {}
 }
 
 export function count(n: number | undefined) {
@@ -36,9 +38,12 @@ export function calendar(ms: number, utc = false) {
     ? month + 1 + "月" + date + "日"
     : "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month] + " " + date;
 }
-export function localTime(ms: number) {
+export function clockTime(ms: number) {
   const d = new Date(ms);
-  return calendar(ms) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  return pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+export function localTime(ms: number) {
+  return calendar(ms) + " " + clockTime(ms);
 }
 export function offset(ms: number) {
   const minutes = -new Date(ms).getTimezoneOffset();

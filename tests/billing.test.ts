@@ -72,7 +72,9 @@ test("permission errors fall back to the read-only v2 cost query", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(now);
   const api = new Api(new Auth("", "read-only"));
-  const get = vi.fn(async (_url: string, _opts: RequestInit) => new Response("", { status: 403 }));
+  const get = vi.fn<(url: string, opts: RequestInit) => Promise<Response>>(
+    async () => new Response("", { status: 403 }),
+  );
   vi.stubGlobal("fetch", get);
   assert.equal((await billing(api, "a", 5)).status, "denied");
   assert.equal(get.mock.calls.length, 2);
@@ -117,7 +119,7 @@ test("account usage charges appear on all surfaces, without leaking billing data
     caniuse: async (cap: string) => cap === "app.locale",
     system: async () => "en-US",
     platform: "darwin",
-    openURL: vi.fn(),
+    openURL: vi.fn<(url: string) => void>(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   vi.stubGlobal("$metrix", host);

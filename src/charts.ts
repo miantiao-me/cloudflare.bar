@@ -1,7 +1,4 @@
 import { counter, type Row } from "./api.ts";
-import { bytes, count, calendar, localTime, offset, t } from "./format.ts";
-import { type Traffic } from "./data.ts";
-import { store as s, navigate } from "./state.ts";
 import {
   n,
   accent,
@@ -16,6 +13,9 @@ import {
   icon,
   button,
 } from "./controls.ts";
+import { type Traffic } from "./data.ts";
+import { bytes, count, calendar, localTime, offset, t } from "./format.ts";
+import { store as s, navigate } from "./state.ts";
 
 export const period = (v = s.period) => (v === 1 ? t("24h", "24小时") : t(v + "d", v + "天"));
 export const tone = (value: number) => (value >= 0.8 ? accent : muted);
@@ -29,6 +29,7 @@ export function chart(
   points = data.primary?.points,
   name = t("Requests", "请求量"),
   transfer = false,
+  color = accent,
 ) {
   if (!points) return;
   return n("Chart", {
@@ -43,7 +44,7 @@ export function chart(
     series: [
       {
         name,
-        color: accent,
+        color,
         fill: { from: 0.22, to: 0.01 },
         points: points.map((y, x) => ({
           x,
@@ -70,12 +71,12 @@ export function metrics(d: Traffic, web: boolean) {
       ];
 }
 export function track(fraction: number, color: string) {
-  const width = Math.round(368 * Math.min(1, fraction));
+  const clamped = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+  const widthPercent = Math.max(1, Math.round(clamped * 100));
   return n(
     "Row",
     { height: 4, radius: 2, background: line, fillWidth: true },
-    fraction > 0 &&
-      n("Box", { height: 4, radius: 2, width: Math.max(1, width), background: color }),
+    clamped > 0 && n("Box", { height: 4, radius: 2, widthPercent, background: color }),
   );
 }
 export function rank(title: string, list?: Row[], kind = "") {

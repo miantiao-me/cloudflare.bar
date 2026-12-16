@@ -1,6 +1,4 @@
-import { count, calendar, localTime, offset, t } from "./format.ts";
-import { allowances } from "./usage.ts";
-import { store as s, navigate, openSettings, usingToken } from "./state.ts";
+import { tone, track, rank } from "./charts.ts";
 import {
   accent,
   ink,
@@ -15,7 +13,9 @@ import {
   button,
   command,
 } from "./controls.ts";
-import { tone, track, rank } from "./charts.ts";
+import { count, calendar, localTime, offset, t } from "./format.ts";
+import { store as s, navigate, openSettings, usingToken } from "./state.ts";
+import { allowances } from "./usage.ts";
 
 export function summary() {
   const amount = s.billing?.bill?.amount;

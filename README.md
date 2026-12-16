@@ -145,4 +145,4 @@ Desktop notifications are off by default. Enable **Service alerts** or **All** i
 
 ## License
 
-[Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+[Apache-2.0](LICENSE)

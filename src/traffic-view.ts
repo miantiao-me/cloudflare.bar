@@ -1,6 +1,4 @@
-import { bytes, count, t } from "./format.ts";
-import { type Period } from "./data.ts";
-import { store as s, report, navigate, setPeriod, paint } from "./state.ts";
+import { period, pointTime, chart, metrics, rank } from "./charts.ts";
 import {
   n,
   accent,
@@ -17,7 +15,9 @@ import {
   button,
   select,
 } from "./controls.ts";
-import { period, pointTime, chart, metrics, rank } from "./charts.ts";
+import { type Period } from "./data.ts";
+import { bytes, count, t } from "./format.ts";
+import { store as s, report, navigate, setPeriod, paint } from "./state.ts";
 import { summary } from "./usage-view.ts";
 
 function banner() {

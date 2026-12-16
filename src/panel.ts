@@ -1,15 +1,3 @@
-import { localTime, offset, t } from "./format.ts";
-import { tabs } from "./data.ts";
-import {
-  store as s,
-  report,
-  refresh,
-  navigate,
-  selectAccount,
-  openSettings,
-  usingToken,
-  connect,
-} from "./state.ts";
 import {
   n,
   media,
@@ -30,9 +18,22 @@ import {
   command,
   select,
 } from "./controls.ts";
-import { usagePage } from "./usage-view.ts";
-import { analysis } from "./traffic-view.ts";
+import { tabs } from "./data.ts";
+import { localTime, offset, t } from "./format.ts";
 import { names, settings, alerts } from "./preferences.ts";
+import {
+  store as s,
+  report,
+  refresh,
+  navigate,
+  selectAccount,
+  openSettings,
+  usingToken,
+  connect,
+  paint,
+} from "./state.ts";
+import { analysis } from "./traffic-view.ts";
+import { usagePage } from "./usage-view.ts";
 
 export function panel() {
   const ready = s.phase === "ready",
@@ -54,7 +55,15 @@ export function panel() {
         () => navigate("alerts"),
         s.alerts.some((a) => !a.read),
       ),
-    ready && action("refresh", t("Refresh", "刷新"), "refresh-line", () => void refresh(true)),
+    ready &&
+      action(
+        "refresh",
+        s.busy ? t("Refreshing…", "刷新中…") : t("Refresh", "刷新"),
+        "refresh-line",
+        () => void refresh(true),
+        false,
+        { disabled: s.busy, spin: s.busy },
+      ),
     action("settings", t("Settings", "设置"), "settings-3-line", () =>
       ready ? navigate(s.page === "settings" ? s.config.defaultTab : "settings") : openSettings(),
     ),
@@ -153,7 +162,14 @@ export function panel() {
       shortcuts: ready
         ? {
             "CmdOrCtrl+R": () => void refresh(true),
-            Escape: () => navigate(s.config.defaultTab),
+            Escape: () => {
+              if (s.expanded) {
+                s.expanded = "";
+                paint();
+                return;
+              }
+              navigate(s.config.defaultTab);
+            },
             ...Object.fromEntries(
               tabs.map((page, i) => ["CmdOrCtrl+" + (i + 1), () => navigate(page)]),
             ),

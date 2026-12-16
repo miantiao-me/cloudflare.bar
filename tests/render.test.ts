@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vite-plus/test";
-import { mockHost } from "./host.ts";
-import { notchMoney, localTime } from "../src/format.ts";
+import { track } from "../src/charts.ts";
 import { periodEnd } from "../src/data.ts";
-import { render, event, scheduled } from "../src/index.ts";
+import { localTime, notchMoney } from "../src/format.ts";
+import { save } from "../src/inbox.ts";
+import { event, render, scheduled } from "../src/index.ts";
 import {
-  store,
   configure,
-  selectAccount,
-  report,
   logout,
-  syncInbox,
   refresh,
+  report,
+  selectAccount,
+  store,
+  syncInbox,
 } from "../src/state.ts";
+import { mockHost } from "./host.ts";
 
 test("setup, paid dashboard, readonly Inbox, Chinese and sign-out", async () => {
   const { host, mem } = mockHost();
@@ -347,4 +349,109 @@ test("a burst of refreshes queues one manual directory reload", async () => {
   await first;
   await vi.waitFor(() => assert.equal(store.busy, false));
   assert.equal(loads, 3);
+});
+
+test("storage errors are tolerated, busy refresh disables hover/pressed, Escape unwinds overlays first, and track uses widthPercent", async () => {
+  mockHost();
+  const throwingStorage = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("quota");
+    },
+    removeItem: () => {
+      throw new Error("denied");
+    },
+  };
+  vi.stubGlobal("localStorage", throwingStorage);
+  assert.doesNotThrow(() => save("k", { ok: true }));
+
+  const inputs = { clientId: "client" };
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const began = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let slow = false;
+  vi.stubGlobal("fetch", async (url: string, opts: { body?: string }) => {
+    if (url.endsWith("/token")) return Response.json({ access_token: "ok", expires_in: 3600 });
+    if (url.includes("/accounts?")) return Response.json({ result: [{ id: "a", name: "Demo" }] });
+    if (url.includes("/zones?") && slow) {
+      started();
+      await gate;
+    }
+    if (url.endsWith("/sql") && opts.body?.includes("GROUP BY bucket")) {
+      const { params } = JSON.parse(opts.body);
+      return Response.json({
+        data: [{ bucket: Date.parse(params.until) / 1000 - 3600, hits: 12 }],
+      });
+    }
+    return Response.json({ result: [], data: [] });
+  });
+
+  await scheduled({ inputs });
+  assert.doesNotThrow(() => configure({ box: "missing", plan: "paid" }));
+  await syncInbox();
+
+  // Track uses widthPercent instead of hardcoded pixel width.
+  const bar = track(0.5, "#ff974e");
+  const fill = bar.children[0];
+  assert.equal(fill.props.widthPercent, 50);
+  assert.equal(fill.props.width, undefined);
+
+  // Stale widget shows snapshot state when problem is set.
+  store.problem = "Refresh failed";
+  const staleWidget = JSON.stringify(render({ inputs }).widget.small);
+  assert.match(staleWidget, /Stale|未更新/);
+  store.problem = "";
+
+  // Busy refresh button is disabled with no hover/pressed and visible busy state.
+  slow = true;
+  const inFlight = refresh(true);
+  await began;
+  const busyPanel = render({ inputs }).panel;
+  type Element = typeof busyPanel;
+  const find = (node: Element, key: string): Element | undefined => {
+    if (node.props.key === key) return node;
+    for (const child of node.children) {
+      const hit = find(child, key);
+      if (hit) return hit;
+    }
+  };
+  const refreshBtn = find(busyPanel, "refresh");
+  assert.ok(refreshBtn);
+  assert.equal(refreshBtn.props.disabled, true);
+  assert.equal(refreshBtn.props.hover, undefined);
+  assert.equal(refreshBtn.props.pressed, undefined);
+  assert.match(String(refreshBtn.props.label), /Refreshing|刷新中/);
+  release();
+  await inFlight;
+
+  // Escape dismisses open PopoverBase or signout confirmation before returning to defaultTab.
+  const shortcuts = () => render({ inputs }).panel.props.shortcuts as Record<string, () => void>;
+  (find(render({ inputs }).panel, "settings")!.props.onClick as () => void)();
+  assert.equal(store.page, "settings");
+  (find(render({ inputs }).panel, "anchor")!.props.onClick as () => void)();
+  assert.equal(store.expanded, "picker-anchor");
+  shortcuts().Escape();
+  assert.equal(store.expanded, "");
+  assert.equal(store.page, "settings");
+
+  (find(render({ inputs }).panel, "signout")!.props.onClick as () => void)();
+  assert.equal(store.expanded, "signout");
+  shortcuts().Escape();
+  assert.equal(store.expanded, "");
+  assert.equal(store.page, "settings");
+
+  shortcuts().Escape();
+  assert.equal(store.page, store.config.defaultTab);
+  await vi.waitFor(() => assert.equal(store.busy, false));
+
+  // Logout tolerates throwing localStorage.
+  await logout();
+  assert.equal(store.phase, "login");
 });

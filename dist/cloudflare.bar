@@ -1,9 +1,9 @@
 <bar protocol-version="0" min-app-version="0.5.0" id="cloudflare" title="Cloudflare"
-     version="0.1.0" homepage="https://github.com/miantiao-me/cloudflare.bar"
+     version="0.1.1" homepage="https://github.com/miantiao-me/cloudflare.bar"
      category="analytics" icon="simple-icons:cloudflare" license="Apache-2.0"
      description="Track Cloudflare traffic, Web Analytics, compute usage and alerts."
      refresh="5m" pause-on-battery="true" widget="true" notch="true"
-     material="solid" open-mode="flyout">
+     material="solid" open-mode="flyout" window-style="standard">
   <locale lang="zh-Hans" description="查看 Cloudflare 流量、网站体验、计算用量与告警。" />
   <permissions>
     <network origin="https://api.cloudflare.com" />
@@ -36,90 +36,14 @@
       <option value="all" label="All"><locale lang="zh-Hans" label="全部" /></option>
     </input>
   </inputs>
+  <docs>1. Add an API token with Account Settings Read and Account Analytics Read (plus Billing Read for usage charges), or enter an OAuth Client ID.
+2. Open Settings in the panel to pick each account's default tab and Workers plan.
+3. Optionally bind a dedicated Plus Inbox for Cloudflare webhook alerts and budget emails.
+    <locale lang="zh-Hans">1. 填写包含 Account Settings Read 与 Account Analytics Read 权限的 API 令牌（查看用量费还需 Billing Read），或填入 OAuth 客户端 ID。
+2. 在面板「设置」中为每个账户选择默认标签页与 Workers 套餐。
+3. 可选绑定专用 Plus 收件箱，用于接收 Cloudflare Webhook 告警与预算邮件。</locale>
+  </docs>
   <script apis="app shell crypto auth match-media localStorage notification"><![CDATA[
-// src/format.ts
-var chinese = (locale) => /^zh(?:$|[-_])/i.test(locale);
-var zh = typeof navigator !== "undefined" && chinese(navigator.language);
-var t = (en, cn) => zh ? cn : en;
-async function syncLanguage() {
-	if (!await $metrix.caniuse("app.locale")) return;
-	const locale = await $metrix.system("app.locale");
-	if (locale && chinese(locale) !== zh) {
-		zh = chinese(locale);
-		$metrix.invalidate();
-	}
-}
-function count(n) {
-	if (n === void 0 || !Number.isFinite(n)) return "—";
-	if (n < 1e4) return String(Math.round(n));
-	if (zh) return n >= 1e8 ? +(n / 1e8).toFixed(2) + "亿" : +(n / 1e4).toFixed(2) + "万";
-	if (n >= 1e9) return +(n / 1e9).toFixed(2) + "B";
-	if (n >= 1e6) return +(n / 1e6).toFixed(2) + "M";
-	return +(n / 1e3).toFixed(1) + "K";
-}
-function bytes(n) {
-	if (n === void 0 || !Number.isFinite(n)) return "—";
-	if (n < 1e3) return n + " B";
-	const unit = n >= 0xe8d4a51000 ? 4 : n >= 1e9 ? 3 : n >= 1e6 ? 2 : 1;
-	return (n / 1e3 ** unit).toFixed(1) + " " + [
-		"B",
-		"KB",
-		"MB",
-		"GB",
-		"TB"
-	][unit];
-}
-var pad = (v) => String(v).padStart(2, "0");
-function calendar(ms, utc = false) {
-	const d = new Date(ms);
-	const month = utc ? d.getUTCMonth() : d.getMonth();
-	const date = utc ? d.getUTCDate() : d.getDate();
-	return zh ? month + 1 + "月" + date + "日" : "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month] + " " + date;
-}
-function localTime(ms) {
-	const d = new Date(ms);
-	return calendar(ms) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
-}
-function offset(ms) {
-	const minutes = -new Date(ms).getTimezoneOffset();
-	const n = Math.abs(minutes);
-	return minutes === 0 ? "UTC" : "UTC" + (minutes > 0 ? "+" : "−") + Math.floor(n / 60) + (n % 60 ? ":" + pad(n % 60) : "");
-}
-function notchNumber(value, money = false) {
-	const local = zh && !money && value < 1000000000000n;
-	const base = local ? 10000n : 1000n;
-	const units = local ? [
-		"",
-		"万",
-		"亿"
-	] : [
-		"",
-		"K",
-		"M",
-		"B",
-		"T",
-		"P"
-	];
-	let divisor = money ? 100n : 1n;
-	for (const unit of units) {
-		const decimals = money && !unit && value < 10000n ? 2 : unit && value < divisor * 10n ? 1 : 0;
-		const scale = 10n ** BigInt(decimals);
-		const rounded = (value * scale + divisor / 2n) / divisor;
-		if (rounded < base * scale) {
-			const whole = rounded / scale;
-			const fraction = String(rounded % scale).padStart(decimals, "0").replace(/0+$/, "");
-			return String(whole) + (fraction ? "." + fraction : "") + unit;
-		}
-		divisor *= base;
-	}
-	return local ? "1T" : "999P+";
-}
-function notchMoney(amount) {
-	if (amount.startsWith("<")) return "<0.01";
-	if (amount.startsWith(">")) return ">−.01";
-	const cents = BigInt(amount.replace(/^-?\$/, "").replace(".", ""));
-	return (amount.startsWith("-") ? "−" : "") + notchNumber(cents, true);
-}
 // src/auth.ts
 var dash = "https://dash.cloudflare.com/oauth2";
 var redirect = "metrixbar://auth/callback";
@@ -130,6 +54,32 @@ function saved(id) {
 		const v = JSON.parse($metrix.secret("session") || "null");
 		if (id && v?.id === id && v.refresh) return v;
 	} catch {}
+}
+var FETCH_TIMEOUT_MS = 15e3;
+var inflight = /* @__PURE__ */ new Set();
+function abortAllRequests() {
+	for (const controller of inflight) controller.abort();
+	inflight.clear();
+}
+async function withTimeout(run, timeoutMs = FETCH_TIMEOUT_MS) {
+	const controller = new AbortController();
+	inflight.add(controller);
+	let timer;
+	const aborted = new Promise((_resolve, reject) => {
+		controller.signal.addEventListener("abort", () => reject(/* @__PURE__ */ new Error("aborted")), { once: true });
+		timer = setTimeout(() => controller.abort(), timeoutMs);
+	});
+	const task = run(controller.signal);
+	task.catch(() => {});
+	try {
+		return await Promise.race([task, aborted]);
+	} finally {
+		clearTimeout(timer);
+		inflight.delete(controller);
+	}
+}
+function isRedirect(res) {
+	return res.type === "opaqueredirect" || res.status >= 300 && res.status < 400;
 }
 var LoginRequired = class extends Error {};
 var Auth = class {
@@ -172,19 +122,24 @@ var Auth = class {
 		});
 	}
 	async exchange(params) {
-		const res = await fetch(dash + "/token", {
-			method: "POST",
-			headers: { "Content-Type": "application/x-www-form-urlencoded" },
-			body: new URLSearchParams({
-				client_id: this.id,
-				...params
-			}).toString()
+		const t = await withTimeout(async (signal) => {
+			const res = await fetch(dash + "/token", {
+				method: "POST",
+				redirect: "manual",
+				signal,
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({
+					client_id: this.id,
+					...params
+				}).toString()
+			});
+			if (isRedirect(res)) throw new Error("redirect");
+			if (!res.ok) {
+				if (res.status === 400 || res.status === 401) throw new LoginRequired();
+				throw new Error("token");
+			}
+			return await res.json();
 		});
-		if (!res.ok) {
-			if (res.status === 400 || res.status === 401) throw new LoginRequired();
-			throw new Error("token");
-		}
-		const t = await res.json();
 		const refresh = t.refresh_token || params.refresh_token;
 		if (!refresh || !t.access_token || this.closed) throw new LoginRequired();
 		if (refresh !== params.refresh_token) await $metrix.setSecret("session", JSON.stringify({
@@ -215,15 +170,21 @@ var Auth = class {
 		this.token = "";
 		await $metrix.deleteSecret("session");
 		if (!refresh) return true;
-		return (await fetch(dash + "/revoke", {
-			method: "POST",
-			headers: { "Content-Type": "application/x-www-form-urlencoded" },
-			body: new URLSearchParams({
-				client_id: this.id,
-				token: refresh,
-				token_type_hint: "refresh_token"
-			}).toString()
-		})).ok;
+		return withTimeout(async (signal) => {
+			const res = await fetch(dash + "/revoke", {
+				method: "POST",
+				redirect: "manual",
+				signal,
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({
+					client_id: this.id,
+					token: refresh,
+					token_type_hint: "refresh_token"
+				}).toString()
+			});
+			if (isRedirect(res)) return false;
+			return res.ok;
+		});
 	}
 };
 // src/api.ts
@@ -246,10 +207,11 @@ var Api = class {
 	constructor(auth) {
 		this.auth = auth;
 	}
-	async request(path, body) {
+	async request(path, body, signal) {
 		if (this.retryAt > Date.now()) throw new ApiError(429);
-		const send = (token) => fetch("https://api.cloudflare.com/client/v4" + path, {
+		const send = (token, reqSignal) => fetch("https://api.cloudflare.com/client/v4" + path, {
 			redirect: "manual",
+			signal: reqSignal,
 			method: body ? "POST" : "GET",
 			headers: {
 				Authorization: "Bearer " + token,
@@ -257,20 +219,25 @@ var Api = class {
 			},
 			body: body ? JSON.stringify(body) : void 0
 		});
-		const token = await this.auth.access();
-		let res = await send(token);
-		if (res.status === 401 && !this.auth.usesToken) res = await send(await this.auth.access(token));
-		return res;
+		const run = async (reqSignal) => {
+			const token = await this.auth.access();
+			let res = await send(token, reqSignal);
+			if (res.status === 401 && !this.auth.usesToken) res = await send(await this.auth.access(token), reqSignal);
+			return res;
+		};
+		return signal ? run(signal) : withTimeout(run);
 	}
 	async call(path, body) {
-		const res = await this.request(path, body);
-		if (res.status === 401) throw new LoginRequired();
-		if (!res.ok) {
-			const retry = res.headers.get("Retry-After");
-			if (retry) this.retryAt = Number.isFinite(+retry) ? Date.now() + Number(retry) * 1e3 : Date.parse(retry);
-			throw new ApiError(res.status);
-		}
-		return await res.json();
+		return withTimeout(async (signal) => {
+			const res = await this.request(path, body, signal);
+			if (res.status === 401) throw new LoginRequired();
+			if (!res.ok) {
+				const retry = res.headers.get("Retry-After");
+				if (retry) this.retryAt = Number.isFinite(+retry) ? Date.now() + Number(retry) * 1e3 : Date.parse(retry);
+				throw new ApiError(res.status);
+			}
+			return await res.json();
+		});
 	}
 	async list(path) {
 		const rows = [];
@@ -567,44 +534,134 @@ async function billing(api, id, anchor) {
 	const at = Date.now();
 	const base = "/accounts/" + id;
 	try {
-		let response = await api.request(base + "/billable-usage");
-		const fallback = [
-			401,
-			403,
-			404
-		].includes(response.status);
-		const [from] = cycle(at, anchor);
-		if (fallback) response = await api.request(base + "/billable/usage", {
-			Metric: "cost",
-			TimePeriod: {
-				From: new Date(from).toISOString(),
-				To: new Date(at).toISOString()
-			}
+		return await withTimeout(async (signal) => {
+			let response = await api.request(base + "/billable-usage", void 0, signal);
+			const fallback = [
+				401,
+				403,
+				404
+			].includes(response.status);
+			const [from] = cycle(at, anchor);
+			if (fallback) response = await api.request(base + "/billable/usage", {
+				Metric: "cost",
+				TimePeriod: {
+					From: new Date(from).toISOString(),
+					To: new Date(at).toISOString()
+				}
+			}, signal);
+			if (!response.ok) return {
+				at,
+				status: [401, 403].includes(response.status) ? "denied" : "unavailable"
+			};
+			const bill = parseBill(await response.text(), id, at);
+			if (!bill) return {
+				at,
+				status: "empty"
+			};
+			if (fallback && bill.from < from) return {
+				at,
+				status: "unavailable"
+			};
+			return {
+				at,
+				bill,
+				status: "ok"
+			};
 		});
-		if (!response.ok) return {
-			at,
-			status: [401, 403].includes(response.status) ? "denied" : "unavailable"
-		};
-		const bill = parseBill(await response.text(), id, at);
-		if (!bill) return {
-			at,
-			status: "empty"
-		};
-		if (fallback && bill.from < from) return {
-			at,
-			status: "unavailable"
-		};
-		return {
-			at,
-			bill,
-			status: "ok"
-		};
 	} catch {
 		return {
 			at,
 			status: "unavailable"
 		};
 	}
+}
+// src/format.ts
+var chinese = (locale) => /^zh(?:$|[-_])/i.test(locale);
+var zh = typeof navigator !== "undefined" && chinese(navigator.language);
+var t = (en, cn) => zh ? cn : en;
+async function syncLanguage() {
+	try {
+		if (!await $metrix.caniuse("app.locale")) return;
+		const locale = await $metrix.system("app.locale");
+		if (locale && chinese(locale) !== zh) {
+			zh = chinese(locale);
+			$metrix.invalidate();
+		}
+	} catch {}
+}
+function count(n) {
+	if (n === void 0 || !Number.isFinite(n)) return "—";
+	if (n < 1e4) return String(Math.round(n));
+	if (zh) return n >= 1e8 ? +(n / 1e8).toFixed(2) + "亿" : +(n / 1e4).toFixed(2) + "万";
+	if (n >= 1e9) return +(n / 1e9).toFixed(2) + "B";
+	if (n >= 1e6) return +(n / 1e6).toFixed(2) + "M";
+	return +(n / 1e3).toFixed(1) + "K";
+}
+function bytes(n) {
+	if (n === void 0 || !Number.isFinite(n)) return "—";
+	if (n < 1e3) return n + " B";
+	const unit = n >= 0xe8d4a51000 ? 4 : n >= 1e9 ? 3 : n >= 1e6 ? 2 : 1;
+	return (n / 1e3 ** unit).toFixed(1) + " " + [
+		"B",
+		"KB",
+		"MB",
+		"GB",
+		"TB"
+	][unit];
+}
+var pad = (v) => String(v).padStart(2, "0");
+function calendar(ms, utc = false) {
+	const d = new Date(ms);
+	const month = utc ? d.getUTCMonth() : d.getMonth();
+	const date = utc ? d.getUTCDate() : d.getDate();
+	return zh ? month + 1 + "月" + date + "日" : "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month] + " " + date;
+}
+function clockTime(ms) {
+	const d = new Date(ms);
+	return pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+function localTime(ms) {
+	return calendar(ms) + " " + clockTime(ms);
+}
+function offset(ms) {
+	const minutes = -new Date(ms).getTimezoneOffset();
+	const n = Math.abs(minutes);
+	return minutes === 0 ? "UTC" : "UTC" + (minutes > 0 ? "+" : "−") + Math.floor(n / 60) + (n % 60 ? ":" + pad(n % 60) : "");
+}
+function notchNumber(value, money = false) {
+	const local = zh && !money && value < 1000000000000n;
+	const base = local ? 10000n : 1000n;
+	const units = local ? [
+		"",
+		"万",
+		"亿"
+	] : [
+		"",
+		"K",
+		"M",
+		"B",
+		"T",
+		"P"
+	];
+	let divisor = money ? 100n : 1n;
+	for (const unit of units) {
+		const decimals = money && !unit && value < 10000n ? 2 : unit && value < divisor * 10n ? 1 : 0;
+		const scale = 10n ** BigInt(decimals);
+		const rounded = (value * scale + divisor / 2n) / divisor;
+		if (rounded < base * scale) {
+			const whole = rounded / scale;
+			const fraction = String(rounded % scale).padStart(decimals, "0").replace(/0+$/, "");
+			return String(whole) + (fraction ? "." + fraction : "") + unit;
+		}
+		divisor *= base;
+	}
+	return local ? "1T" : "999P+";
+}
+function notchMoney(amount) {
+	if (amount.startsWith("<")) return "<0.01";
+	if (amount.startsWith(">")) return ">−.01";
+	const cents = BigInt(amount.replace(/^-?\$/, "").replace(".", ""));
+	return (amount.startsWith("-") ? "−" : "") + notchNumber(cents, true);
 }
 // src/inbox.ts
 function hash(s) {
@@ -672,7 +729,14 @@ function readPref(key, fallback) {
 	}
 }
 function save(key, value) {
-	localStorage.setItem(key, JSON.stringify(value));
+	try {
+		localStorage.setItem(key, JSON.stringify(value));
+	} catch {}
+}
+function removePref(key) {
+	try {
+		localStorage.removeItem(key);
+	} catch {}
 }
 async function messages(account, box, prior, cursor) {
 	const list = [...prior];
@@ -785,6 +849,12 @@ function clear() {
 	s.page = defaults.defaultTab;
 	s.problem = "";
 }
+function dispose() {
+	generation++;
+	inboxRun++;
+	s.refresh = "idle";
+	abortAllRequests();
+}
 function usingToken() {
 	return api.auth.usesToken;
 }
@@ -852,9 +922,9 @@ async function logout() {
 			":inbox:" + box,
 			":level:free",
 			":level:paid"
-		]) localStorage.removeItem(prefix + suffix);
+		]) removePref(prefix + suffix);
 	}
-	localStorage.removeItem("active");
+	removePref("active");
 	clear();
 	s.accounts = [];
 	s.phase = "logout";
@@ -884,7 +954,7 @@ async function selectAccount(id) {
 }
 function configure(patch) {
 	if (patch.box !== void 0 && patch.box !== s.config.box) {
-		localStorage.removeItem(inboxKey());
+		removePref(inboxKey());
 		s.alerts = [];
 		s.expanded = "";
 		cursor = -1;
@@ -942,7 +1012,7 @@ async function syncInbox() {
 			s.alerts = [];
 			s.expanded = "";
 			cursor = -1;
-			localStorage.removeItem(inboxKey());
+			removePref(inboxKey());
 			return;
 		}
 		const next = await messages(s.id, box.id, s.alerts, cursor);
@@ -1099,7 +1169,22 @@ function n(type, props = {}, ...children) {
 	};
 }
 var media = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : void 0;
-media?.addEventListener("change", paint);
+var motionMedia = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : void 0;
+var mediaBound = false;
+function bindMedia() {
+	if (mediaBound) return;
+	mediaBound = true;
+	media?.addEventListener("change", paint);
+	if (motionMedia && motionMedia !== media) motionMedia.addEventListener("change", paint);
+}
+function unbindMedia() {
+	if (!mediaBound) return;
+	mediaBound = false;
+	media?.removeEventListener?.("change", paint);
+	if (motionMedia && motionMedia !== media) motionMedia.removeEventListener?.("change", paint);
+}
+bindMedia();
+var prefersReducedMotion = () => Boolean(motionMedia && motionMedia !== media && motionMedia.matches);
 var accent = "";
 var muted = "";
 var bg = "";
@@ -1155,24 +1240,58 @@ var icon = (name, color = muted, size = 16) => n("Icon", {
 });
 var mark = "simple-icons:cloudflare";
 function button(key, title, click, content, props = {}) {
+	const disabled = Boolean(props.disabled);
+	const rest = { ...props };
+	if (disabled) {
+		delete rest.hover;
+		delete rest.pressed;
+	}
 	return n("ButtonBase", {
 		key,
 		label: title,
-		onClick: click,
 		center: true,
 		height: 30,
 		radius: 6,
-		cursor: "pointer",
+		cursor: disabled ? "default" : "pointer",
 		focusRingColor: accent,
-		hover: { background: hover },
-		pressed: { background: line },
-		...props
+		...disabled ? {
+			disabled: true,
+			disabledStyle: { opacity: .45 }
+		} : {
+			onClick: click,
+			hover: { background: hover },
+			pressed: { background: line }
+		},
+		...rest
 	}, content);
 }
-var action = (key, title, name, fn, active = false) => button(key, title, fn, icon("ri:" + name, active ? accent : muted), {
-	width: 30,
-	tooltip: title
-});
+var action = (key, title, name, fn, active = false, options = {}) => {
+	const spin = Boolean(options.spin) && !prefersReducedMotion();
+	return button(key, title, fn, n("Icon", {
+		name: "ri:" + name,
+		fontSize: 16,
+		width: 16,
+		height: 16,
+		textColor: active ? accent : muted,
+		shrink: 0,
+		...spin ? { keyframes: {
+			duration: 900,
+			repeat: -1,
+			ease: "linear",
+			frames: [{
+				at: 0,
+				rotate: 0
+			}, {
+				at: 1,
+				rotate: 360
+			}]
+		} } : {}
+	}), {
+		width: 30,
+		tooltip: title,
+		...options.disabled ? { disabled: true } : {}
+	});
+};
 function command(key, title, click, kind = "secondary", disabled = false) {
 	const red = media?.matches ? "#ff9189" : "#b42318";
 	const solid = kind === "primary" || kind === "confirm";
@@ -1304,7 +1423,7 @@ var period = (v = store.period) => v === 1 ? t("24h", "24小时") : t(v + "d", v
 var tone = (value) => value >= .8 ? accent : muted;
 var pct = (value, total) => value !== void 0 && total ? (value / total * 100).toFixed(2) + "%" : "—";
 var pointTime = (d, i) => d.period === 1 ? localTime(d.times[i]) : calendar(d.times[i]);
-function chart(data, height = 82, points = data.primary?.points, name = t("Requests", "请求量"), transfer = false) {
+function chart(data, height = 82, points = data.primary?.points, name = t("Requests", "请求量"), transfer = false, color = accent) {
 	if (!points) return;
 	return n("Chart", {
 		type: "area",
@@ -1317,7 +1436,7 @@ function chart(data, height = 82, points = data.primary?.points, name = t("Reque
 		strokeWidth: 2,
 		series: [{
 			name,
-			color: accent,
+			color,
 			fill: {
 				from: .22,
 				to: .01
@@ -1344,16 +1463,17 @@ function metrics(d, web) {
 	];
 }
 function track(fraction, color) {
-	const width = Math.round(368 * Math.min(1, fraction));
+	const clamped = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+	const widthPercent = Math.max(1, Math.round(clamped * 100));
 	return n("Row", {
 		height: 4,
 		radius: 2,
 		background: line,
 		fillWidth: true
-	}, fraction > 0 && n("Box", {
+	}, clamped > 0 && n("Box", {
 		height: 4,
 		radius: 2,
-		width: Math.max(1, width),
+		widthPercent,
 		background: color
 	}));
 }
@@ -1379,6 +1499,51 @@ function rank(title, list, kind = "") {
 			height: 36
 		}) : content;
 	}) : [label(list ? t("No activity", "暂无数据") : t("Unavailable", "暂不可用"))]);
+}
+// src/preferences.ts
+var names = () => [
+	t("Account", "账户"),
+	t("Zones", "区域"),
+	"Web",
+	t("Usage & cost", "用量与成本")
+];
+function settings() {
+	const c = store.config;
+	return column(14, text(t("Account settings", "账户设置"), 19, ink, 550), column(6, label(t("Default tab", "默认标签页")), select("default-tab", tabs.map((id, i) => ({
+		id,
+		name: names()[i]
+	})), c.defaultTab, (v) => configure({ defaultTab: v }))), column(6, label(t("Workers plan", "Workers 套餐")), select("plan", [
+		{
+			id: "unknown",
+			name: t("Usage only", "仅查看用量")
+		},
+		{
+			id: "free",
+			name: t("Free", "免费版")
+		},
+		{
+			id: "paid",
+			name: t("Paid · Standard", "付费版 · 标准计费")
+		}
+	], c.plan, (v) => configure({ plan: v }))), c.plan === "paid" && column(6, label(t("Billing day of month (UTC)", "账期起始日（UTC）")), select("anchor", Array.from({ length: 31 }, (_, i) => ({
+		id: String(i + 1),
+		name: t(String(i + 1), i + 1 + " 日")
+	})), String(c.anchor), (id) => configure({ anchor: Number(id) }))), divider(), label(t("Dedicated Plus Inbox", "专用 Plus 收件箱")), store.boxes.length > 0 && select("inbox", [{
+		id: "",
+		name: t("Off", "关闭")
+	}, ...store.boxes], c.box, (box) => configure({ box })), note(t("In Cloudflare Alerts, add the Inbox webhook with CF-Webhook-Auth. Send budget alerts to its email address.", "在 Cloudflare 告警中添加收件箱 Webhook，认证头选 CF-Webhook-Auth。预算告警可发往同一收件箱的邮箱。")), command("bind-inbox", t("Bind inboxes", "绑定收件箱"), () => openSettings("inbox")), command("preferences", t("Menu bar and notifications", "菜单栏与通知"), () => openSettings()), divider(), usingToken() ? command("manage-token", t("Manage API token", "管理 API 令牌"), () => openSettings()) : store.expanded === "signout" ? column(8, note(t("Disconnect, remove local credentials and clear account preferences?", "退出并清除本机凭据和这些账户的偏好？")), row(command("cancel-signout", t("Cancel", "取消"), () => {
+		store.expanded = "";
+		paint();
+	}, "cancel"), command("confirm-signout", t("Sign out", "退出登录"), () => void logout(), "confirm", store.busy))) : command("signout", t("Sign out", "退出登录"), () => {
+		store.expanded = "signout";
+		paint();
+	}, "danger"));
+}
+function alerts() {
+	return column(10, row(text(t("Recent alerts", "最近告警"), 18, ink, 550), space(), action("bind", t("Settings", "设置"), "settings-3-line", () => navigate("settings"))), store.boxes.find((b) => b.id === store.config.box)?.paused && note(t("Inbox paused", "收件箱已暂停")), store.inboxError && note(t("Inbox unavailable", "收件箱不可用")), !store.alerts.length && note(t("No recent alerts", "暂无告警")), ...store.alerts.map((a, i) => column(6, button("alert-" + i, a.title || t("Test", "测试"), () => readAlert(a), column(5, row(text(a.kind === "mail" ? t("Mail", "邮件") : a.kind === "info" ? t("Unassigned", "未归属") : a.kind === "test" ? t("Test", "测试") : a.state === "active" ? t("Active", "未恢复") : a.state === "resolved" ? t("Resolved", "已恢复") : t("Alert", "告警"), 12, a.read ? muted : accent), space(), label(localTime(a.ts * 1e3) + " " + offset(a.ts * 1e3))), text(a.kind === "test" ? t("Webhook received", "Webhook 测试成功") : a.title, 13, ink, a.read ? 400 : 550)), {
+		height: 52,
+		fillWidth: true
+	}), store.expanded === a.key && !!a.detail && note(a.detail), store.expanded === a.key && !!a.zone && store.dir.zones.some((z) => z.id === a.zone) && command("view-zone", t("View zone", "查看区域"), () => navigate("zone", a.zone)), store.expanded === a.key && a.kind === "mail" && command("view-usage", t("View usage", "查看用量"), () => navigate("usage")))));
 }
 // src/usage-view.ts
 function summary() {
@@ -1484,55 +1649,13 @@ function analysis() {
 		gap: 10
 	}, ...metrics(d, web).map(([k, v]) => column(4, label(k), text(v, 16, ink, 550))))), d && rank(web ? t("Top pages", "热门页面") : zone ? t("Hostnames", "主机名") : t("Zones", "区域"), metric === "errors" && !zone ? d.other : d.ranks, web ? "web" : zone ? "host" : "zone"), d && (zone || web) && rank(web ? t("Referrers", "引荐来源") : t("Status codes", "状态码"), d.other, web ? "web" : "status"));
 }
-// src/preferences.ts
-var names = () => [
-	t("Account", "账户"),
-	t("Zones", "区域"),
-	"Web",
-	t("Usage & cost", "用量与成本")
-];
-function settings() {
-	const c = store.config;
-	return column(14, text(t("Account settings", "账户设置"), 19, ink, 550), column(6, label(t("Default tab", "默认标签页")), select("default-tab", tabs.map((id, i) => ({
-		id,
-		name: names()[i]
-	})), c.defaultTab, (v) => configure({ defaultTab: v }))), column(6, label(t("Workers plan", "Workers 套餐")), select("plan", [
-		{
-			id: "unknown",
-			name: t("Usage only", "仅查看用量")
-		},
-		{
-			id: "free",
-			name: t("Free", "免费版")
-		},
-		{
-			id: "paid",
-			name: t("Paid · Standard", "付费版 · 标准计费")
-		}
-	], c.plan, (v) => configure({ plan: v }))), c.plan === "paid" && column(6, label(t("Billing day of month (UTC)", "账期起始日（UTC）")), select("anchor", Array.from({ length: 31 }, (_, i) => ({
-		id: String(i + 1),
-		name: t(String(i + 1), i + 1 + " 日")
-	})), String(c.anchor), (id) => configure({ anchor: Number(id) }))), divider(), label(t("Dedicated Plus Inbox", "专用 Plus 收件箱")), store.boxes.length > 0 && select("inbox", [{
-		id: "",
-		name: t("Off", "关闭")
-	}, ...store.boxes], c.box, (box) => configure({ box })), note(t("In Cloudflare Alerts, add the Inbox webhook with CF-Webhook-Auth. Send budget alerts to its email address.", "在 Cloudflare 告警中添加收件箱 Webhook，认证头选 CF-Webhook-Auth。预算告警可发往同一收件箱的邮箱。")), command("bind-inbox", t("Bind inboxes", "绑定收件箱"), () => openSettings("inbox")), command("preferences", t("Menu bar and notifications", "菜单栏与通知"), () => openSettings()), divider(), usingToken() ? command("manage-token", t("Manage API token", "管理 API 令牌"), () => openSettings()) : store.expanded === "signout" ? column(8, note(t("Disconnect, remove local credentials and clear account preferences?", "退出并清除本机凭据和这些账户的偏好？")), row(command("cancel-signout", t("Cancel", "取消"), () => {
-		store.expanded = "";
-		paint();
-	}, "cancel"), command("confirm-signout", t("Sign out", "退出登录"), () => void logout(), "confirm", store.busy))) : command("signout", t("Sign out", "退出登录"), () => {
-		store.expanded = "signout";
-		paint();
-	}, "danger"));
-}
-function alerts() {
-	return column(10, row(text(t("Recent alerts", "最近告警"), 18, ink, 550), space(), action("bind", t("Settings", "设置"), "settings-3-line", () => navigate("settings"))), store.boxes.find((b) => b.id === store.config.box)?.paused && note(t("Inbox paused", "收件箱已暂停")), store.inboxError && note(t("Inbox unavailable", "收件箱不可用")), !store.alerts.length && note(t("No recent alerts", "暂无告警")), ...store.alerts.map((a, i) => column(6, button("alert-" + i, a.title || t("Test", "测试"), () => readAlert(a), column(5, row(text(a.kind === "mail" ? t("Mail", "邮件") : a.kind === "info" ? t("Unassigned", "未归属") : a.kind === "test" ? t("Test", "测试") : a.state === "active" ? t("Active", "未恢复") : a.state === "resolved" ? t("Resolved", "已恢复") : t("Alert", "告警"), 12, a.read ? muted : accent), space(), label(localTime(a.ts * 1e3) + " " + offset(a.ts * 1e3))), text(a.kind === "test" ? t("Webhook received", "Webhook 测试成功") : a.title, 13, ink, a.read ? 400 : 550)), {
-		height: 52,
-		fillWidth: true
-	}), store.expanded === a.key && !!a.detail && note(a.detail), store.expanded === a.key && !!a.zone && store.dir.zones.some((z) => z.id === a.zone) && command("view-zone", t("View zone", "查看区域"), () => navigate("zone", a.zone)), store.expanded === a.key && a.kind === "mail" && command("view-usage", t("View usage", "查看用量"), () => navigate("usage")))));
-}
 // src/panel.ts
 function panel() {
 	const ready = store.phase === "ready", setup = store.phase === "setup", invalidToken = usingToken() && store.phase === "expired";
-	const heading = row(icon(mark, accent, 22), text("Cloudflare", 15, ink, 600), space(), ready && store.accounts.length > 1 ? select("account", store.accounts, store.id, (id) => void selectAccount(id)) : ready && label(store.accounts.find((a) => a.id === store.id)?.name || ""), ready && store.boxes.some((b) => b.id === store.config.box) && action("alerts", t("Alerts", "告警"), "notification-3-line", () => navigate("alerts"), store.alerts.some((a) => !a.read)), ready && action("refresh", t("Refresh", "刷新"), "refresh-line", () => void refresh(true)), action("settings", t("Settings", "设置"), "settings-3-line", () => ready ? navigate(store.page === "settings" ? store.config.defaultTab : "settings") : openSettings()));
+	const heading = row(icon(mark, accent, 22), text("Cloudflare", 15, ink, 600), space(), ready && store.accounts.length > 1 ? select("account", store.accounts, store.id, (id) => void selectAccount(id)) : ready && label(store.accounts.find((a) => a.id === store.id)?.name || ""), ready && store.boxes.some((b) => b.id === store.config.box) && action("alerts", t("Alerts", "告警"), "notification-3-line", () => navigate("alerts"), store.alerts.some((a) => !a.read)), ready && action("refresh", store.busy ? t("Refreshing…", "刷新中…") : t("Refresh", "刷新"), "refresh-line", () => void refresh(true), false, {
+		disabled: store.busy,
+		spin: store.busy
+	}), action("settings", t("Settings", "设置"), "settings-3-line", () => ready ? navigate(store.page === "settings" ? store.config.defaultTab : "settings") : openSettings()));
 	const stamp = store.page === "usage" ? store.usage?.at ?? store.billing?.at : report(store.page)?.at;
 	const body = ready ? [
 		n("Row", {
@@ -1569,7 +1692,14 @@ function panel() {
 		textColor: ink,
 		shortcuts: ready ? {
 			"CmdOrCtrl+R": () => void refresh(true),
-			Escape: () => navigate(store.config.defaultTab),
+			Escape: () => {
+				if (store.expanded) {
+					store.expanded = "";
+					paint();
+					return;
+				}
+				navigate(store.config.defaultTab);
+			},
 			...Object.fromEntries(tabs.map((page, i) => ["CmdOrCtrl+" + (i + 1), () => navigate(page)]))
 		} : {}
 	}, n("Column", {
@@ -1623,11 +1753,12 @@ function widget(size) {
 		maxLines: 1
 	});
 	const d = report("account");
+	const stamp = d ? (store.problem ? t("Stale", "未更新") : period()) + " · " + clockTime(d.at) : period();
 	const heading = n("Row", {
 		gap: 5,
 		alignItems: "center"
-	}, wt("Cloudflare", 13, accent, 600), space(), wt(period(), 11, "secondary"));
-	if (!d) return n("Column", { gap: 6 }, heading, space(), wt(store.billing?.bill ? summary() : store.phase === "ready" ? t("No data", "暂无数据") : t("Connect account", "连接账户")), space());
+	}, wt("Cloudflare", 13, accent, 600), space(), wt(stamp, 11, "secondary"));
+	if (!d) return n("Column", { gap: 6 }, heading, space(), wt(store.billing?.bill ? summary() : store.phase === "expired" ? t("Sign in again", "重新登录") : store.problem || (store.phase === "ready" ? t("No data", "暂无数据") : t("Connect account", "连接账户"))), space());
 	const trend = d.hits && n("Chart", {
 		type: "area",
 		height: square ? 30 : large ? 66 : 42,
@@ -1682,7 +1813,7 @@ function view() {
 				padding: 14,
 				fillWidth: true,
 				gap: 10
-			}, row(cloud, text("Cloudflare", 14, "#ffffff", 600), space(), text(period(), 12, "#b5b5bd")), hot && text(t("New service alert", "新服务告警"), 13, "#ff974e"), data?.hits ? row(text(count(data.hits.total) + " " + t("requests", "次请求"), 17, "#ffffff"), space(), text(bytes(data.transfer?.total), 14, "#dddde0")) : text(t("Open Cloudflare", "打开 Cloudflare"), 13, "#dddde0"), data && chart(data, 62), (store.billing?.bill || store.usage && store.usage.plan !== "unknown") && text(summary(), 12, "#ff974e")),
+			}, row(cloud, text("Cloudflare", 14, "#ffffff", 600), space(), text(period(), 12, "#b5b5bd")), hot && text(t("New service alert", "新服务告警"), 13, "#ff974e"), data?.hits ? row(text(count(data.hits.total) + " " + t("requests", "次请求"), 17, "#ffffff"), space(), text(bytes(data.transfer?.total), 14, "#dddde0")) : text(t("Open Cloudflare", "打开 Cloudflare"), 13, "#dddde0"), data && chart(data, 62, void 0, void 0, false, "#ff974e"), (store.billing?.bill || store.usage && store.usage.plan !== "unknown") && text(summary(), 12, "#ff974e")),
 			...hot ? { activity: {
 				id: String(store.activity),
 				expiresAt: store.activity
@@ -1702,6 +1833,12 @@ async function scheduled(env) {
 }
 async function event(name, p) {
 	if (name === "lifecycle") {
+		if (p?.type === "start") bindMedia();
+		if (p?.type === "stop") {
+			unbindMedia();
+			dispose();
+			return;
+		}
 		if (p?.type === "start" || p?.type === "expand") await syncLanguage();
 		if (store.phase === "ready") {
 			if (p?.type === "expand") refresh();

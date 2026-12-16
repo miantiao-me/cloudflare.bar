@@ -8,7 +8,7 @@
 - For README preview screenshots in `docs/`, prioritize supported visible UI surfaces (panel, notch, large widget, and other visible UI such as `tray.content`), ordered by rendered area (`width × height`) descending. Render 2x lossless WebP images from isolated mock fixtures in both English and Simplified Chinese, using `<picture>` light/dark sources for theme-aware surfaces and a single dark image for `notch`.
 - Keep the dashboard ID, settings keys, and stored data compatible with existing installs. See [DESIGN.md](DESIGN.md) for expected behavior.
 - Keep development and runtime dependencies local to this project. Keep credentials and development output out of Git.
-- License project code under Apache-2.0 and retain third-party notices.
+- License project code under Apache-2.0.
 
 - Use Analytics SQL for every traffic, RUM, and compute measurement. Use REST for directories, schema metadata and official Billable Usage charges. Never price analytics locally or project quota exhaustion. Keep plan allowances in src/usage.ts aligned with the official Workers and Durable Objects documentation. Prefer the API token for all requests when configured. Only query billing with an API token. Keep the OAuth session available when the token is cleared. Never open the account billing URL without a user action. Never infer cache hits from the absence of an origin response or convert DO invocation wall time to billable GB-seconds.
 - Store the optional private client identifier as `CLOUDFLARE_CLIENT_ID` in the ignored `.env.local`. The build emits an additional ignored `dist/cloudflare-private.bar` for that account. The public build contains no client identifier. Never bundle a client secret or a management token.
